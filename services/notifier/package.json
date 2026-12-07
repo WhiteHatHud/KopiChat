@@ -1,0 +1,21 @@
+{
+  "name": "@kopichat/notifier",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@google-cloud/tasks": "^7.2.1",
+    "@kopichat/cloud": "^0.1.0",
+    "@kopichat/core": "*",
+    "@kopichat/store": "*",
+    "fastify": "^5.12.5",
+    "firebase-admin": "^14.5.0",
+    "google-auth-library": "^11.1.0"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "staff": "Mei Ling Tan",
+  "residents": {
+    "syn-s1": { "name": "Margaret Chia", "householdNotes": "Daughter Sarah phones from overseas on weekends." },
+    "syn-s2": { "name": "Arthur Lim", "householdNotes": "Widowed. Son David lives in Jurong and visits on Sundays." },
+    "syn-s3": { "name": "Dorothy Seah", "householdNotes": "Speaks slowly and takes her time; this is usual for her." },
+    "syn-s4": { "name": "Harold Raj", "householdNotes": "Walks at East Coast Park on Saturdays; daughter Claire lives abroad." },
+    "syn-s5": { "name": "Joan Wee", "householdNotes": "Goes to the Toa Payoh Active Ageing Centre most weeks." },
+    "syn-c1": { "name": "Edith Ong", "householdNotes": "Son Michael phones from overseas on Sundays." },
+    "syn-c2": { "name": "Walter Koh", "householdNotes": "Lives in an HDB flat near Bedok. Daughter Rachel visits twice a year." },
+    "syn-c3": { "name": "Irene Goh", "householdNotes": "Daughter Laura lives in Tampines and calls most evenings." },
+    "syn-c4": { "name": "George Yeo", "householdNotes": "Keen photographer; son Richard lives abroad." },
+    "syn-c5": { "name": "Mary Chua", "householdNotes": "Walks at Bishan-Ang Mo Kio Park most mornings." },
+    "syn-h1": { "name": "Helen Sim", "householdNotes": "Enjoys corridor gardening and chats with a neighbour most afternoons.", "residentId": "demo-gse-patient-1" }
+  },
+  "testResidents": [
+    "Boon Hock Tan",
+    "Siti Aminah",
+    "Ruth Teo",
+    "Frank Lau",
+    "Alice Heng",
+    "Thomas Nair",
+    "Nora Foo",
+    "Peter Quek",
+    "Grace Low",
+    "Henry Ho",
+    "Lillian Ang",
+    "Robert Pang"
+  ]
+}
