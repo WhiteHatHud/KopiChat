@@ -15,6 +15,7 @@ During and after every call, KopiChat listens to both **what** the senior says a
   * **R2 — Nutrition & Meal Tracking (Monitor / Review Today):** Tracks consecutive days of skipped meals inside natural small talk (_"Have you eaten lunch yet?"_).
   * **R3 — Personalised Speech & Cognitive Baseline (Monitor / Review Soon):** Measures response latency, self-repairs, lexical diversity (MATTR), and topic coherence against the senior's **own** 28-day rolling baseline—never a generic population average—to flag subtle cognitive or fatigue shifts early.
   * **R4 — Silence as a Signal (Monitor / Review Today):** Recognises when a senior picks up the phone but stays silent through prompts, or repeatedly trails off mid-call.
+* **I5 — Body Pain and Aches:** Recognises when seniors complain of pain and soreness, and suggests exercises or connection to a doctor.
 * **Privacy-First Family & Staff Dashboards:** Care staff see full triage queues, transcripts, and stereo recordings for clinical follow-up. Next-of-kin receive a clean, read-only dashboard with plain-language daily summaries and call status—preserving the senior's dignity and independence so they can talk openly without feeling surveilled.
 
 ## How we built it

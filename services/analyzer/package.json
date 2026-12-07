@@ -1,0 +1,29 @@
+{
+  "name": "@kopichat/analyzer",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/server.js",
+    "eval:r3": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./eval/register.mjs eval/run.ts",
+    "eval:f02": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./eval/register.mjs eval/f02-run.ts",
+    "eval:f02-repairs": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./eval/register.mjs eval/f02-repairs.ts",
+    "eval:r12": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./eval/register.mjs eval/r12-run.ts",
+    "demo:samples": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./eval/register.mjs eval/demo-samples.ts",
+    "seed:demo": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./eval/register.mjs eval/seed-demo.ts"
+  },
+  "dependencies": {
+    "@google-cloud/tasks": "^7.2.1",
+    "@google/genai": "^2.26.0",
+    "@kopichat/cloud": "^0.1.0",
+    "@kopichat/core": "*",
+    "@kopichat/store": "*",
+    "fastify": "^5.12.5",
+    "firebase-admin": "^14.5.0",
+    "google-auth-library": "^11.1.0",
+    "zod": "^4.6.5"
+  }
+}
