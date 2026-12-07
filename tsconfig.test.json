@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "noEmit": true,
+    "rootDir": ".",
+    "paths": {
+      "@kopichat/core": ["./packages/core/src/index.ts"],
+      "@kopichat/store": ["./packages/store/src/index.ts"],
+      "@kopichat/cloud": ["./packages/cloud/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src", "packages/*/test", "services/*/src", "services/*/test", "services/*/eval"]
+}
