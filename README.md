@@ -22,7 +22,7 @@ We engineered KopiChat around a low-latency, resilient voice pipeline built spec
 
 * **Real-Time Telephony & Audio Bridging:** Using **Twilio Media Streams** (`+65` voice and SMS) bridged to the **Gemini Live API** (`gemini-3.8-live`) on **Google Cloud Run**, we convert \( \mu\text{-law}\ 8\text{ kHz} \) telephony audio to \( \text{PCM}\ 16\text{ kHz} \) inbound and \( \text{PCM}\ 24\text{ kHz} \) back to \( \mu\text{-law}\ 8\text{ kHz} \) outbound in \( 40\text{ ms} \) chunks—complete with natural barge-in handling so seniors can interrupt naturally.
 * **Dual-Channel Stereo Recording:** Inbound caller audio (left channel) and AI voice (right channel) are recorded separately as stereo WAV files in **Cloud Storage**, enabling accurate voice-activity detection (VAD) for response latency without transcript lag.
-* **Event-Driven Orchestration & Post-Call Analysis:** **Cloud Scheduler** and idempotent **Cloud Tasks** ensure every senior is called reliably once per schedule. Post-call workers powered by **Gemini 3.8 Flash** evaluate R1–R4 rules via structured outputs, compute baseline deltas, and rank cases in **Firestore** for an outbox notifier (**SMS, Email, Voice Alerts, and Web Push**).
+* **Event-Driven Orchestration & Post-Call Analysis:** **Cloud Scheduler** and idempotent **Cloud Tasks** ensure every senior is called reliably once per schedule. Post-call workers powered by **Gemini 3.8 Flash** evaluate **I1–I5** impacts via structured outputs, compute baseline deltas, and rank cases in **Firestore** for an outbox notifier (**SMS, Email, Voice Alerts, and Web Push**).
 * **Hard Cost & Safety Guardrails:** Atomic Firestore transactions enforce monthly AI budget ceilings before placing routine calls (while never blocking emergency escalations), and strict RBAC rules isolate care organisation data under Singapore's PDPA principles.
 
 ## Challenges we ran into
@@ -41,5 +41,70 @@ We engineered KopiChat around a low-latency, resilient voice pipeline built spec
 
 ## What's next for KopiChat
 * **Multilingual & Dialect Support:** Expanding beyond English and Singlish to **Mandarin, Malay, Tamil, Hokkien, and Cantonese** so KopiChat can serve every pioneer-generation household in Singapore.
-* **Real-World AAC Pilot:** Partnering with local Active Ageing Centres in Singapore to calibrate R3 speech baselines on consented real-world calls and add medication-adherence and heat-stress check-in rules.
+* **Real-World AAC Pilot:** Partnering with local Active Ageing Centres in Singapore to calibrate **I3** speech baselines on consented real-world calls and expand medication-adherence and heat-stress check-in rules.
 * **WhatsApp Voice Calling Integration:** Adding WhatsApp voice call support alongside PSTN landlines for seniors whose families already stay in touch via WhatsApp.
+
+## Repository Layout
+
+```text
+packages/core            Domain logic: I1–I5 impacts, triage ranking, alert planning, speech baseline, PDPA consent, budget guardrails
+packages/store           Firestore and in-memory data adapters
+packages/cloud           Cloud Tasks queue helpers and OIDC verification
+services/telephony       Cloud Scheduler/Tasks dialling, Twilio +65 webhooks, live 3-way emergency bridge
+services/voice-gateway   Twilio Media Streams <-> Gemini Live audio bridge, in-call I1 watcher, stereo WAV recording
+services/analyzer        Post-call Gemini Flash review (I1–I5), stereo voice timing, PDPA media retention purge
+services/notifier        Outbox delivery worker (SMS +65, email, voice alerts, web push)
+services/api             REST API for AAC staff triage and read-only next-of-kin dashboard
+apps/web                 React + Vite PWA (AAC staff queue, senior management, family dashboard, public PDPA privacy page)
+infra                    Singapore Cloud Run (asia-southeast1) deploy scripts and operator utilities
+scripts                  Local interactive preview harness (no cloud keys required)
+docs                     PDPA privacy & consent guide, AI spend control, AAC demo guide, and ADRs
+```
+
+## Local Development & Interactive Preview
+
+Requires **Node.js 22.12+**.
+
+```bash
+npm ci
+npm run typecheck
+npm run build
+npm test
+```
+
+### Try the full web app locally (no API keys required)
+Start the self-contained Singapore AAC preview with three fictional Active Ageing Centres (**Toa Payoh Active Ageing Centre**, **Tampines Silver Care AAC**, and **Tiong Bahru Community Care AAC**), seniors, `I1`–`I5` triage cases, and a read-only next-of-kin dashboard:
+
+```bash
+npm run preview:local
+```
+
+Open **`http://127.0.0.1:5190`** in your browser. See [docs/DEMO_COMPANIES.md](docs/DEMO_COMPANIES.md) for walkthrough steps.
+
+## Deployment (Google Cloud Singapore)
+
+Prerequisites: a Google Cloud project with billing enabled, Firestore (Native mode), a private Cloud Storage bucket for stereo recordings, a Twilio account (`+65` voice/SMS), and Secret Manager secrets (`twilio-account-sid`, `twilio-auth-token`, `twilio-api-key-sid`, `twilio-api-key-secret`, plus optional `sendgrid-api-key`).
+
+Copy [.env.example](.env.example) for environment variable reference (keep real Firebase web keys in gitignored `apps/web/.env.local`):
+
+```bash
+export PROJECT_ID=your-gcp-project-id
+export RECORDINGS_BUCKET=your-recordings-bucket
+export TWILIO_VOICE_FROM=+65XXXXXXXX
+export TWILIO_SMS_FROM=+65XXXXXXXX
+
+./infra/deploy-telephony.sh
+./infra/deploy-voice-gateway.sh
+./infra/deploy-notifier.sh
+./infra/deploy-analyzer.sh
+./infra/deploy-api.sh
+
+npm run build -w @kopichat/web
+firebase deploy --project "$PROJECT_ID" --only hosting,firestore
+```
+
+Services deploy to **`asia-southeast1` (Singapore)** by default, while `kopichat-voice-gateway` deploys to `us-central1` alongside the Gemini Live API for minimum audio latency. See [docs/CONSENT_AND_PRIVACY.md](docs/CONSENT_AND_PRIVACY.md) and [docs/COST_CONTROL.md](docs/COST_CONTROL.md) for PDPA and AI budget configuration details.
+
+## License
+
+[Apache License 2.0](LICENSE)
