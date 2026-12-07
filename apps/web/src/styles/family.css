@@ -1,0 +1,140 @@
+/*
+ * Family dashboard. Colours come from the --sev-* tokens in signals.css: each cell or tile carries a
+ * `sev-<severity>` class for its colour and a `tone-<tone>` class for its shape, so missed, no call
+ * and not yet called differ by border and symbol as well as by word.
+ */
+@layer screens {
+  .family-page { width: 100%; max-width: 1320px; margin-inline: auto; }
+  .family-page .skeleton-columns { grid-template-columns: minmax(0, 1fr); }
+
+  .family-today { display: grid; gap: var(--space-4); }
+  .family-heading { gap: var(--space-3); margin: 0; }
+  .family-heading .resident-avatar { width: 54px; height: 54px; flex-basis: 54px; font-size: 20px; }
+  .family-name { display: grid; gap: 2px; margin: 0; font-size: clamp(28px, 2cqi + 23px, 44px); text-wrap: initial; }
+  .family-name-lead { color: var(--ink-muted); font: 600 var(--text-sm) / 1.3 var(--font-body); }
+  .family-today-grid { display: grid; align-items: stretch; gap: var(--space-3); }
+  .family-today-grid > section { display: grid; align-content: start; gap: var(--space-1); }
+  .family-today-grid > section > * { margin: 0; }
+  .family-today-grid h2 { color: var(--ink-muted); font: 700 var(--text-sm) / 1.3 var(--font-body); text-wrap: initial; }
+  .family-today-result {
+    padding: var(--space-3) var(--space-4);
+    border-inline-start: 4px solid var(--sev-line);
+    border-radius: var(--radius-control);
+    background: color-mix(in srgb, var(--sev-fill) 12%, var(--surface-sunken));
+  }
+  .family-today-label { display: flex; align-items: flex-start; gap: var(--space-2); font-weight: 700; line-height: 1.35; }
+  .family-today-label > .sev-mark { margin-top: 2px; }
+  .family-next, .family-contact { padding-block: var(--space-2); }
+  .family-next p { font-weight: 600; }
+  .family-contact > .row { margin-top: var(--space-1); }
+  .family-contact .button { min-height: 44px; font-size: var(--text-sm); }
+  @container card (min-width: 720px) {
+    .family-today-grid { grid-template-columns: 1.15fr 0.9fr 1fr; gap: var(--space-4); }
+    .family-next, .family-contact { padding: var(--space-3); }
+    .family-contact { border-inline-start: 1px solid var(--line); }
+  }
+
+  .family-disclosure { padding-block: 0; }
+  .family-disclosure > summary { min-height: 54px; }
+  .family-disclosure > .disclosure-body { padding-block: var(--space-2) var(--space-4); }
+  .family-recap { padding-block-end: var(--space-2); }
+  .family-layout, .family-col { display: grid; align-content: start; gap: var(--flow-2); min-width: 0; }
+  @container card (min-width: 900px) {
+    .family-layout:has(> :nth-child(2)) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: start; }
+  }
+
+  /* ---------- Cells ---------- */
+
+  .family-cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 100%;
+    max-inline-size: 2.5rem;
+    aspect-ratio: 1;
+    margin-inline: auto;
+    border: 1.5px var(--sev-line-style) var(--sev-line);
+    border-radius: 5px;
+    background: var(--sev-fill);
+    color: var(--sev-on);
+    font-size: 12px;
+    font-weight: 800;
+    line-height: 1;
+  }
+  .family-cell.tone-quiet { border-color: transparent; background: #ece7dc; color: var(--ink-muted); }
+  .family-cell.tone-nocall { border: 1.5px dashed var(--line-control); background: transparent; color: var(--ink-muted); }
+  .family-cell.tone-missed { border: 1.5px solid var(--line-control); background: repeating-linear-gradient(135deg, #e6dfd2 0 3px, var(--surface) 3px 7px); color: var(--ink); }
+  .family-cell.tone-notyet { border: 1.5px dashed var(--ink-muted); background: var(--surface); color: var(--ink-muted); }
+
+  /* ---------- Latest call ---------- */
+
+  .family-latest h2 { margin-bottom: var(--space-3); }
+  .family-areas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+  @container card (min-width: 560px) { .family-areas { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+  .family-area {
+    display: grid;
+    align-content: start;
+    justify-items: center;
+    gap: var(--space-1);
+    padding: var(--space-3) var(--space-1);
+    border: 1.5px var(--sev-line-style) var(--sev-line);
+    border-radius: var(--radius-control);
+    background: color-mix(in srgb, var(--sev-fill) 14%, var(--surface));
+    text-align: center;
+  }
+  .family-area.tone-quiet { border: 1px solid var(--line); background: var(--surface); }
+  .family-area .family-cell { inline-size: 2.25rem; border-radius: var(--radius-inner); font-size: 18px; }
+  .family-area-name { font-size: var(--text-sm); font-weight: 700; }
+  .family-area-word { font-size: var(--text-xs); font-weight: 600; line-height: 1.25; }
+  .family-area.tone-quiet :is(.family-area-name, .family-area-word) { color: var(--ink-muted); font-weight: 400; }
+  .family-area.tone-quiet .family-area-name { font-weight: 600; }
+
+  /* ---------- Two weeks ---------- */
+
+  .family-weeks { display: grid; gap: var(--space-3); }
+  .family-weeks h2 { margin: 0; }
+  .family-grid { inline-size: 100%; max-inline-size: 44rem; table-layout: fixed; border-collapse: separate; border-spacing: 3px 0; }
+  /* Every day column is the same width, so both weeks line up on a phone. The "Today" tab sits above
+     its column and may be wider than it, which the caption's bottom padding makes room for. */
+  .family-grid caption { padding-bottom: 22px; color: var(--ink-muted); font-size: var(--text-xs); text-align: start; }
+  .family-grid col.family-grid-label { width: 4rem; }
+  .family-grid :is(th, td) { padding: 2px 0; }
+  .family-grid thead th { padding-block: 0 4px; color: var(--ink-muted); font-size: 12px; font-weight: 600; text-align: center; vertical-align: bottom; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+  .family-grid th[scope="row"] { padding-inline-end: var(--space-1); overflow: hidden; color: var(--ink); font-size: var(--text-xs); font-weight: 700; text-align: start; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+  .family-grid .is-today { border-inline: 2px solid var(--ink); background: var(--surface-sunken); }
+  .family-grid thead .is-today { position: relative; padding-block: 3px; border-block-start: 2px solid var(--ink); color: var(--ink); font-weight: 800; }
+  .family-today-tab { position: absolute; inset-block-end: 100%; inset-inline-end: -2px; padding: 1px 6px; border-radius: 6px 6px 0 0; background: var(--ink); color: #fff; font-size: 12px; font-weight: 800; line-height: 1.4; white-space: nowrap; }
+  .family-grid .is-today.is-end { border-block-end: 2px solid var(--ink); border-end-start-radius: var(--radius-inner); border-end-end-radius: var(--radius-inner); }
+  .family-grid .family-gap { position: relative; }
+  .family-cell.is-tall { position: absolute; inset: 2px 0; aspect-ratio: auto; font-size: 16px; }
+  .family-grid-split { display: grid; gap: var(--space-3); }
+  @container card (min-width: 470px) { .family-grid-split { display: none; } }
+  @container card (max-width: 469.98px) { .family-grid-wide { display: none; } }
+  .family-today-note { font-weight: 600; }
+
+  .family-legend { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin: 0; padding: 0; color: var(--ink-muted); font-size: var(--text-xs); list-style: none; }
+  .family-legend li { display: flex; align-items: center; gap: 6px; }
+  .family-legend .family-cell { inline-size: 1.25rem; margin: 0; font-size: 11px; }
+
+  /* ---------- What keeps coming up ---------- */
+
+  .family-trends { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+  .family-trends li { display: grid; gap: var(--space-1); }
+  @container card (min-width: 600px) { .family-trends li { grid-template-columns: 13em 1fr; align-items: center; gap: var(--space-3); } }
+  .family-trend-name { display: flex; align-items: center; gap: var(--space-2); font-weight: 600; }
+  .family-trend-name .family-cell { flex: none; inline-size: 1.4rem; margin: 0; }
+  .family-trend-detail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+  .family-bars { display: flex; gap: 3px; }
+  .family-bars span { inline-size: 18px; block-size: 10px; border-radius: 2px; background: #ece7dc; }
+  .family-bars.good .on { background: var(--sev-good-edge); }
+  .family-bars.concern .on { background: var(--sev-today-edge); }
+  .family-trends .is-muted .family-trend-name { color: var(--ink-muted); font-weight: 400; }
+  .family-trends .is-muted .family-bars .on { opacity: 0.55; }
+  .family-turn { margin-inline-end: 4px; color: var(--sev-line); font-weight: 800; }
+
+  /* ---------- Alerts ---------- */
+
+  .family-alerts { display: grid; margin: 0; padding: 0; list-style: none; }
+  .family-alerts li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding-block: var(--space-2); border-top: 1px solid var(--line); }
+  .family-alerts li:first-child { padding-top: 0; border-top: 0; }
+}

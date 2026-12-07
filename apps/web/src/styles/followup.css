@@ -1,0 +1,10 @@
+/* F03: the follow-up question card on the case page. */
+.follow-up-topics { border: 1px solid var(--line); border-radius: var(--radius-inner); padding: 0.75rem 1rem; display: grid; gap: 0.5rem; }
+.follow-up-topics legend { padding: 0 0.25rem; font-weight: 600; }
+.follow-up-topic { display: flex; align-items: center; gap: 0.5rem; }
+.follow-up-topic input { width: 1.1rem; height: 1.1rem; }
+.follow-up-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
+.follow-up-item { border-top: 1px solid var(--line); padding-top: 0.75rem; }
+.follow-up-item:first-child { border-top: 0; padding-top: 0; }
+.follow-up-discarded { opacity: 0.6; }
+.follow-up-result audio { width: 100%; margin-top: 0.5rem; }
