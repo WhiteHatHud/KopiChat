@@ -1,3 +1,5 @@
+# KopiChat
+
 ## Inspiration
 By 2030, one in four Singaporeans will be aged 65 and above, and a growing number of seniors live alone in HDB flats across the island. While Singapore has strong community touchpoints—from **Active Ageing Centres (AACs)** and **Silver Generation Ambassadors** to community nursing posts—care teams and busy working children simply cannot call every vulnerable senior every single day.
 
@@ -8,13 +10,12 @@ At the same time, digital check-in apps routinely leave behind the seniors who n
 
 During and after every call, KopiChat listens to both **what** the senior says and **how** they say it, turning daily chats into a prioritised triage queue for AAC care staff and community nurses while keeping next-of-kin reassured:
 
-* **5 Impacts (I1 to I5):**
-  * **I1 — Acute Symptoms (Immediate Action):** Detects emergencies happening in real time (e.g., chest pain, breathlessness, or _"I fell in the toilet and can't get up"_—even when downplayed with _"aiyah, nothing serious lah"_). Triggers an immediate alert, advises calling **995**, and initiates a live three-way bridge to connect family or care staff directly into the call (`Press 1 to connect`).
-  * **I2 — Nutrition & Meal Tracking (Monitor / Review Today):** Tracks consecutive days of skipped meals inside natural small talk (_"Have you eaten lunch yet?"_).
-  * **I3 — Personalised Speech & Cognitive Baseline (Monitor / Review Soon):** Measures response latency, self-repairs, lexical diversity (MATTR), and topic coherence against the senior's **own** 28-day rolling baseline—never a generic population average—to flag subtle cognitive or fatigue shifts early.
-  * **I4 — Silence as a Signal (Monitor / Review Today):** Recognises when a senior picks up the phone but stays silent through prompts, or repeatedly trails off mid-call.
-  * **I5 — Tracks body pain and aches:** Recognises when seniors complain of pain and soreness and suggest for exercises or connect to a doctor.
-  
+* **Four-Rule Clinical & Behavioral Triage (R1–R4):**
+  * **R1 — Acute Symptoms (Immediate Action):** Detects emergencies happening in real time (e.g., chest pain, breathlessness, or _"I fell in the toilet and can't get up"_—even when downplayed with _"aiyah, nothing serious lah"_). Triggers an immediate alert, advises calling **995**, and initiates a live three-way bridge to connect family or care staff directly into the call (`Press 1 to connect`).
+  * **R2 — Nutrition & Meal Tracking (Monitor / Review Today):** Tracks consecutive days of skipped meals inside natural small talk (_"Have you eaten lunch yet?"_).
+  * **R3 — Personalised Speech & Cognitive Baseline (Monitor / Review Soon):** Measures response latency, self-repairs, lexical diversity (MATTR), and topic coherence against the senior's **own** 28-day rolling baseline—never a generic population average—to flag subtle cognitive or fatigue shifts early.
+  * **R4 — Silence as a Signal (Monitor / Review Today):** Recognises when a senior picks up the phone but stays silent through prompts, or repeatedly trails off mid-call.
+* **I5 — Body Pain and Aches:** Recognises when seniors complain of pain and soreness, and suggests exercises or connection to a doctor.
 * **Privacy-First Family & Staff Dashboards:** Care staff see full triage queues, transcripts, and stereo recordings for clinical follow-up. Next-of-kin receive a clean, read-only dashboard with plain-language daily summaries and call status—preserving the senior's dignity and independence so they can talk openly without feeling surveilled.
 
 ## How we built it
