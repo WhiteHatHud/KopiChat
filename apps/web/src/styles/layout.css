@@ -51,9 +51,9 @@
   .skip-link:focus { top: var(--space-4); }
 
   .top { container: masthead / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding-bottom: var(--space-3); margin-bottom: var(--flow-3); border-bottom: 1px solid var(--line); }
-  .brand { display: inline-flex; flex: none; text-decoration: none; border-radius: var(--radius-inner); }
-  /* Match the reference app's framing: crop transparent side margins, keeping the artwork intact. */
-  .brand img { display: block; width: 110px; height: 64px; object-fit: cover; }
+  .brand { display: inline-flex; align-items: center; flex: none; text-decoration: none; border-radius: var(--radius-inner); }
+  /* Show the full horizontal KopiChat logo without cropping its aspect ratio. */
+  .brand img { display: block; width: auto; height: 52px; max-width: 210px; object-fit: contain; }
   .nav { display: flex; flex: 1 1 auto; gap: var(--space-1); min-width: 0; }
   .nav a { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 10px var(--space-4); border-radius: var(--radius-control); color: var(--ink); font-weight: 600; text-decoration: none; }
   /* Where you are is marked by more than colour: a filled tab and a bar beneath it. */
@@ -65,7 +65,7 @@
     .nav a { flex: 1 1 0; padding-inline: var(--space-2); }
   }
   @container masthead (max-width: 339px) {
-    .brand img { width: 88px; height: 52px; }
+    .brand img { width: auto; height: 40px; max-width: 150px; }
   }
   .footer { margin-top: var(--space-6); padding-top: var(--space-4); border-top: 1px solid var(--line); font-size: 16px; }
 
@@ -132,10 +132,10 @@
   .disclosure > summary::-webkit-details-marker { display: none; }
   .disclosure > summary > :is(h2, h3) { margin: 0; }
   .disclosure > summary::after,
-  details:not([class]) > summary::after { content: ""; flex: none; width: 9px; height: 9px; margin-inline: auto var(--space-1); border-right: 2px solid var(--brand); border-bottom: 2px solid var(--brand); transform: translateY(-25%) rotate(45deg); transition: transform 150ms ease; }
+  details:not([class]) > summary::after { content: ""; flex: none; align-self: center; width: 8px; height: 8px; margin-inline: auto var(--space-2); border-right: 2px solid var(--brand); border-bottom: 2px solid var(--brand); transform: rotate(45deg); transition: transform 150ms ease; }
   details:not([class]) > summary::after { margin-inline: var(--space-3) 0; }
   .disclosure[open] > summary::after,
-  details:not([class])[open] > summary::after { transform: translateY(25%) rotate(225deg); }
+  details:not([class])[open] > summary::after { transform: rotate(-135deg); }
   .disclosure-peek { color: var(--ink-muted); font-weight: 400; }
   .disclosure[open] .peek-when-closed { display: none; }
   .disclosure-body { padding-top: var(--space-2); }

@@ -1,0 +1,110 @@
+# Builds KopiChat (apps/web) from main and deploys it to Firebase Hosting, together with the
+# Firestore rules and indexes (additive only: without --force, indexes missing from
+# firestore.indexes.json are kept). Cloud Run services are not deployed here; use infra/deploy-*.sh.
+#
+# Repository or `production` environment variables (Settings > Secrets and variables > Actions):
+#   FIREBASE_PROJECT_ID, VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_API_BASE,
+#   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_DEPLOY_SERVICE_ACCOUNT
+#   optional: FIREBASE_HOSTING_SITE, VITE_FIREBASE_MESSAGING_SENDER_ID, VITE_FIREBASE_APP_ID, VITE_FIREBASE_VAPID_KEY
+# The VITE_* values are public web config compiled into the bundle, so they are variables, not
+# secrets. Authentication is keyless (Workload Identity Federation); no key file is stored.
+name: Deploy KopiChat web
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://${{ vars.FIREBASE_HOSTING_SITE || vars.FIREBASE_PROJECT_ID }}.web.app/
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+      VITE_FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+      VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+      VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+      VITE_API_BASE: ${{ vars.VITE_API_BASE }}
+      VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+      VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
+      VITE_FIREBASE_VAPID_KEY: ${{ vars.VITE_FIREBASE_VAPID_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check configuration
+        # A build without these still succeeds but ships a site where nobody can sign in.
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          DEPLOY_SA: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: |
+          missing=0
+          for name in FIREBASE_PROJECT_ID VITE_FIREBASE_API_KEY VITE_FIREBASE_AUTH_DOMAIN VITE_API_BASE WIF_PROVIDER DEPLOY_SA; do
+            if [ -z "${!name}" ]; then echo "::error::Variable for $name is not set"; missing=1; fi
+          done
+          exit "$missing"
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build -w @kopichat/web
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Deploy to Firebase
+        # firebase.json selects the primary KopiChat Hosting site (placeholder: `kopichat`;
+        # update hosting[0].site to your own Firebase Hosting site ID before deploying).
+        # The Google Cloud project ID is separate from the Hosting site ID.
+        run: >-
+          npx --yes firebase-tools@15 deploy
+          --only hosting,firestore
+          --project "$FIREBASE_PROJECT_ID"
+          --non-interactive
+          --message "${GITHUB_SHA::7} ${GITHUB_RUN_ID}"
+
+      - name: Check the live site serves this build
+        env:
+          FIREBASE_HOSTING_SITE: ${{ vars.FIREBASE_HOSTING_SITE }}
+        run: |
+          expected=$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' apps/web/dist/index.html)
+          site="${FIREBASE_HOSTING_SITE:-$(node -e 'process.stdout.write([].concat(require("./firebase.json").hosting)[0]?.site ?? "")')}"
+          site="${site:-$FIREBASE_PROJECT_ID}"
+          base="https://${site}.web.app"
+          for _ in 1 2 3 4 5 6; do
+            verified=1
+            for path in / /staff; do
+              url="${base}${path}"
+              if ! curl -fsS --max-time 15 -H 'Cache-Control: no-cache' "$url" | grep -Fq "$expected"; then
+                verified=0
+                break
+              fi
+            done
+            if [ "$verified" -eq 1 ]; then
+              echo "Live: $base/ and $base/staff serve $expected (${GITHUB_SHA::7})"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$url should serve $expected"
+          exit 1
