@@ -96,7 +96,21 @@
   }
 
   label { display: grid; gap: 6px; font-weight: 600; }
-  input, select, textarea { width: 100%; min-height: 48px; padding: 10px 12px; border-radius: var(--radius-control); border: 2px solid var(--line-control); background: var(--surface); color: var(--ink); }
+  input, select, textarea { width: 100%; min-height: 48px; padding: 10px 14px; border-radius: var(--radius-control); border: 1.5px solid var(--line-control); background: var(--surface); color: var(--ink); transition: border-color 140ms ease, box-shadow 140ms ease; }
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    padding-inline-end: 40px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%231E4638' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 13px center;
+    background-size: 16px 16px;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  select:hover:not(:disabled), input:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: var(--brand); }
+  select:disabled { opacity: 0.65; cursor: not-allowed; }
   textarea { resize: vertical; }
   input::placeholder, textarea::placeholder { color: #7a7266; }
   /* Inline validation: a field marks itself only after someone has tried it, never on arrival. */

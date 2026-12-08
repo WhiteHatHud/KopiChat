@@ -1,0 +1,1372 @@
+@layer screens {
+  /* Wider canvas framing when Island View is active on the Triage Queue */
+  .queue-page.is-island-view {
+    max-width: 1380px;
+  }
+
+  .queue-header-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .queue-header-subtitle {
+    margin: 2px 0 0;
+    font-size: var(--text-sm);
+    color: var(--ink-muted);
+  }
+
+  /* ---------- Standardized Search & Filter Toolbar ---------- */
+
+  .sg-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 16px;
+    background: rgba(255, 253, 249, 0.94);
+    border: 1px solid rgba(30, 70, 56, 0.14);
+    box-shadow: 0 2px 10px rgba(28, 25, 21, 0.05);
+  }
+
+  .sg-toolbar-search {
+    position: relative;
+    flex: 1 1 260px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .sg-toolbar-search-icon {
+    position: absolute;
+    left: 13px;
+    width: 17px;
+    height: 17px;
+    color: #5C564C;
+    pointer-events: none;
+  }
+
+  .sg-toolbar-search input {
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 36px 8px 38px;
+    font-size: 15px;
+    border-radius: 11px;
+    border: 1.5px solid rgba(30, 70, 56, 0.22);
+    background: #F9F7F1;
+  }
+
+  .sg-toolbar-search input:focus {
+    background: #FFFFFF;
+  }
+
+  .sg-toolbar-clear-input {
+    position: absolute;
+    right: 6px;
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #5C564C;
+    font-size: 13px;
+  }
+
+  .sg-toolbar-clear-input:hover {
+    background: rgba(30, 70, 56, 0.1);
+    color: #1E4638;
+  }
+
+  .sg-toolbar-selects {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 auto;
+  }
+
+  .sg-toolbar-selects select {
+    width: auto;
+    min-width: 168px;
+    max-width: 220px;
+    min-height: 42px;
+    padding: 8px 38px 8px 13px;
+    font-size: 14.5px;
+    font-weight: 600;
+    border-radius: 11px;
+    border: 1.5px solid rgba(30, 70, 56, 0.22);
+    background-color: #FFFFFF;
+  }
+
+  .sg-toolbar-closed {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 42px;
+    padding: 0 10px;
+    border-radius: 11px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #3E3A33;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .sg-toolbar-closed input {
+    width: 18px;
+    height: 18px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    accent-color: #1E4638;
+    cursor: pointer;
+  }
+
+  .sg-toolbar-reset {
+    min-height: 40px;
+    padding: 6px 10px;
+    font-size: 14px;
+  }
+
+  /* ---------- 3D Singapore Island Stage (Balanced Half-Viewport Height) ---------- */
+
+  .sg-map-stage {
+    position: relative;
+    width: 100%;
+    height: clamp(330px, 46vh, 430px);
+    border-radius: 20px;
+    overflow: hidden;
+    border: 1px solid rgba(30, 70, 56, 0.14);
+    background:
+      radial-gradient(ellipse 78% 72% at 50% 48%, #F9F7F1 0%, #F4F1E8 52%, #EFECE4 100%);
+    box-shadow:
+      0 2px 6px rgba(30, 70, 56, 0.06),
+      0 12px 30px rgba(28, 25, 21, 0.07);
+    isolation: isolate;
+    user-select: none;
+  }
+
+  .sg-map-canvas-host {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    cursor: grab;
+  }
+
+  .sg-map-canvas-host:active {
+    cursor: grabbing;
+  }
+
+  .sg-map-canvas {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+    outline: none;
+  }
+
+  .sg-map-fallback {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+
+  .sg-map-fallback-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* Overlay layer holding 3D-projected SVG senior markers and island captions */
+  .sg-map-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .sg-town-caption {
+    position: absolute;
+    top: 0;
+    left: 0;
+    margin: 0;
+    transform-origin: center center;
+    translate: -50% -50%;
+    font-family: var(--font-body);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: rgba(30, 70, 56, 0.45);
+    text-shadow: 0 1px 0 rgba(249, 247, 241, 0.85);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .sg-hub-caption {
+    position: absolute;
+    top: 0;
+    left: 0;
+    translate: -50% 14px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(249, 247, 241, 0.86);
+    border: 1px solid rgba(200, 62, 59, 0.28);
+    box-shadow: 0 2px 8px rgba(200, 62, 59, 0.12);
+    font-size: 11px;
+    font-weight: 700;
+    color: #8C1D1A;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .sg-hub-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #C83E3B;
+    box-shadow: 0 0 0 3px rgba(200, 62, 59, 0.22);
+    flex: none;
+  }
+
+  /* ---------- Projected Senior SVG Markers ---------- */
+
+  .sg-marker-anchor {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 4;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .sg-marker-anchor:has(.sg-marker:hover),
+  .sg-marker-anchor:has(.sg-marker:focus-within),
+  .sg-marker-anchor:has(.sg-marker.is-selected) {
+    z-index: 30;
+  }
+
+  .sg-marker {
+    position: relative;
+    /* Anchor bottom of pin stem precisely at projected (x, y) */
+    transform: translate(-50%, calc(-100% + 28px));
+    pointer-events: auto;
+    transition: opacity 260ms ease, filter 260ms ease;
+  }
+
+  .sg-marker.is-dimmed {
+    opacity: 0.35;
+    filter: saturate(0.75);
+  }
+
+  .sg-marker-btn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .sg-marker-btn:hover,
+  .sg-marker-btn:focus-visible {
+    background: transparent;
+    border-color: transparent;
+    color: var(--ink);
+    transform: scale(1.12) translateY(-3px);
+  }
+
+  .sg-marker-btn:focus-visible {
+    outline: none;
+  }
+
+  .sg-marker-btn:focus-visible .sg-marker-medallion {
+    box-shadow: 0 0 0 4px #1E4638, 0 8px 20px rgba(28, 25, 21, 0.22);
+  }
+
+  .sg-marker-medallion-wrap {
+    position: relative;
+    width: 54px;
+    height: 54px;
+    display: grid;
+    place-items: center;
+  }
+
+  .sg-marker-medallion {
+    position: relative;
+    z-index: 2;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: #F9F7F1;
+    border: 3px solid var(--marker-accent, #2D6A4F);
+    box-shadow:
+      0 0 0 2.5px rgba(249, 247, 241, 0.96),
+      0 6px 16px rgba(28, 25, 21, 0.2);
+    display: grid;
+    place-items: center;
+    transition: box-shadow 200ms ease;
+  }
+
+  .sg-marker-medallion svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* Animated radar pulse ring for Immediate action & Review today cases */
+  .sg-marker-pulse {
+    position: absolute;
+    inset: -2px;
+    z-index: 1;
+    border-radius: 50%;
+    border: 2.5px solid var(--marker-accent, #D97724);
+    background: var(--marker-tint, rgba(217, 119, 36, 0.14));
+    animation: sg-radar-pulse 2.2s cubic-bezier(0.2, 0.7, 0.4, 1) infinite;
+    pointer-events: none;
+  }
+
+  .sg-marker-pulse-outer {
+    animation-delay: 0.95s;
+  }
+
+  @keyframes sg-radar-pulse {
+    0% {
+      transform: scale(0.92);
+      opacity: 0.85;
+    }
+    70% {
+      transform: scale(1.62);
+      opacity: 0.12;
+    }
+    100% {
+      transform: scale(1.78);
+      opacity: 0;
+    }
+  }
+
+  /* Tapered pin stem anchoring medallion to Singapore island surface */
+  .sg-marker-stem {
+    width: 3px;
+    height: 14px;
+    margin-top: -3px;
+    background: linear-gradient(to bottom, var(--marker-accent, #1E4638), rgba(30, 70, 56, 0.65));
+    clip-path: polygon(0 0, 100% 0, 68% 100%, 32% 100%);
+  }
+
+  .sg-marker-anchor-dot {
+    width: 8px;
+    height: 4px;
+    margin-top: -1px;
+    border-radius: 50%;
+    background: rgba(30, 70, 56, 0.34);
+    box-shadow: 0 0 0 2px rgba(249, 247, 241, 0.7);
+  }
+
+  /* Compact floating pill label underneath the pin */
+  .sg-marker-label {
+    margin-top: 5px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 4px 10px 5px;
+    border-radius: 12px;
+    background: rgba(255, 253, 248, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(30, 70, 56, 0.14);
+    box-shadow: 0 3px 10px rgba(28, 25, 21, 0.1);
+    max-width: 175px;
+    text-align: center;
+  }
+
+  .sg-marker-name {
+    font-family: var(--font-body);
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: #1C1915;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 155px;
+  }
+
+  .sg-marker-badge {
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--marker-ink, #1E4638);
+    background: var(--marker-tint, rgba(45, 106, 79, 0.14));
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  /* Quick hover tooltip preview */
+  .sg-marker-tooltip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%) translateY(6px);
+    width: max-content;
+    max-width: 240px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    background: rgba(28, 25, 21, 0.94);
+    color: #F9F7F1;
+    box-shadow: 0 10px 24px rgba(28, 25, 21, 0.25);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-align: left;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms ease, transform 160ms ease;
+    z-index: 40;
+  }
+
+  .sg-marker-tooltip::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    border: 6px solid transparent;
+    border-top-color: rgba(28, 25, 21, 0.94);
+  }
+
+  .sg-marker-btn:hover .sg-marker-tooltip,
+  .sg-marker-btn:focus-visible .sg-marker-tooltip {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .sg-marker-tooltip-estate {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #D9CBB2;
+  }
+
+  .sg-marker-tooltip-text {
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: normal;
+  }
+
+  /* ---------- Floating HUD Overlays ---------- */
+
+  .sg-hud-top-left {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    z-index: 12;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    max-width: calc(100% - 260px);
+    padding: 6px;
+    border-radius: 999px;
+    background: rgba(249, 247, 241, 0.78);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(30, 70, 56, 0.14);
+    box-shadow: 0 6px 20px rgba(28, 25, 21, 0.08);
+  }
+
+  .sg-hud-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #2A2622;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+
+  .sg-hud-pill:hover {
+    background: rgba(30, 70, 56, 0.08);
+    border-color: rgba(30, 70, 56, 0.16);
+    color: #1E4638;
+  }
+
+  .sg-hud-pill[aria-pressed="true"] {
+    background: #1E4638;
+    border-color: #1E4638;
+    color: #FFFFFF;
+  }
+
+  .sg-hud-pill-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+  }
+
+  .sg-hud-pill-count {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+  }
+
+  .sg-hud-top-right {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    z-index: 12;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sg-view-switcher {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(249, 247, 241, 0.84);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(30, 70, 56, 0.16);
+    box-shadow: 0 6px 20px rgba(28, 25, 21, 0.08);
+  }
+
+  .sg-view-switcher button {
+    min-height: 36px;
+    padding: 6px 13px;
+    border-radius: 999px;
+    border: 0;
+    background: transparent;
+    color: #2A2622;
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .sg-view-switcher button:hover {
+    background: rgba(30, 70, 56, 0.08);
+    color: #1E4638;
+  }
+
+  .sg-view-switcher button[aria-pressed="true"] {
+    background: #1E4638;
+    color: #FFFFFF;
+  }
+
+  .sg-reset-camera-btn {
+    min-height: 44px;
+    padding: 6px 13px;
+    border-radius: 999px;
+    border: 1px solid rgba(30, 70, 56, 0.18);
+    background: rgba(249, 247, 241, 0.84);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: #1E4638;
+    font-size: 13.5px;
+    font-weight: 600;
+    box-shadow: 0 6px 20px rgba(28, 25, 21, 0.08);
+  }
+
+  .sg-reset-camera-btn:hover {
+    background: #1E4638;
+    border-color: #1E4638;
+    color: #FFFFFF;
+  }
+
+  .sg-map-empty-banner {
+    position: absolute;
+    bottom: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 18px;
+    border-radius: 999px;
+    background: rgba(255, 253, 248, 0.92);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(30, 70, 56, 0.16);
+    box-shadow: 0 8px 24px rgba(28, 25, 21, 0.1);
+    font-size: 14px;
+    font-weight: 600;
+    color: #1C1915;
+  }
+
+  .sg-map-empty-banner button {
+    min-height: 34px;
+    padding: 4px 12px;
+    font-size: 13px;
+  }
+
+  .sg-map-hint {
+    position: absolute;
+    bottom: 14px;
+    left: 16px;
+    z-index: 10;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(249, 247, 241, 0.72);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(30, 70, 56, 0.1);
+    font-size: 12px;
+    font-weight: 600;
+    color: #5C564C;
+    pointer-events: none;
+  }
+
+  @media (max-width: 820px) {
+    .sg-map-stage {
+      height: 360px;
+    }
+
+    .sg-toolbar-selects {
+      width: 100%;
+    }
+
+    .sg-toolbar-selects select {
+      flex: 1 1 150px;
+      max-width: none;
+    }
+
+    .sg-map-hint {
+      display: none;
+    }
+  }
+
+  /* ---------- Quick-Pick Senior Strip Below Half-Height Map ---------- */
+
+  .sg-quick-section {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .sg-quick-grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .sg-quick-grid > li {
+    min-width: 0;
+    display: flex;
+  }
+
+  .sg-quick-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 13px 15px;
+    border-radius: 16px;
+    border: 1px solid rgba(30, 70, 56, 0.13);
+    border-left: 4px solid var(--quick-accent, #2D6A4F);
+    background: #FFFFFF;
+    color: #1C1915;
+    text-align: left;
+    overflow: hidden;
+    box-shadow: 0 2px 8px rgba(28, 25, 21, 0.05);
+    transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+  }
+
+  .sg-quick-card:hover,
+  .sg-quick-card.is-selected {
+    background: #FFFEFA;
+    border-color: #1E4638;
+    border-left-color: var(--quick-accent, #2D6A4F);
+    color: #1C1915;
+    transform: translateY(-2px);
+    box-shadow: 0 8px 20px rgba(30, 70, 56, 0.12);
+  }
+
+  .sg-quick-avatar {
+    width: 46px;
+    height: 46px;
+    flex: 0 0 46px;
+    border-radius: 50%;
+    overflow: hidden;
+    border: 2px solid var(--quick-accent, #2D6A4F);
+    background: #F9F7F1;
+    display: grid;
+    place-items: center;
+    margin-top: 2px;
+  }
+
+  .sg-quick-body {
+    min-width: 0;
+    flex: 1 1 0%;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    overflow: hidden;
+  }
+
+  .sg-quick-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .sg-quick-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--font-heading);
+    font-size: 18px;
+    font-weight: 400;
+    line-height: 1.2;
+    color: #1C1915;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sg-quick-urgency {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--quick-tint, rgba(45, 106, 79, 0.12));
+    color: var(--quick-accent, #1E4638);
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .sg-quick-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--quick-accent, #2D6A4F);
+    flex: none;
+  }
+
+  .sg-quick-meta {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: #5C564C;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sg-quick-summary {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 13.5px;
+    font-weight: 400;
+    line-height: 1.4;
+    color: #2A2622;
+    white-space: normal;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- Stage 2 & Stage 3: Atmospheric Frosted-Glass Backdrop & Senior Focus Card ---------- */
+
+  .sg-focus-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: clamp(12px, 3vw, 28px);
+    background: rgba(249, 247, 241, 0.55);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    animation: sg-backdrop-bloom 420ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+  }
+
+  @keyframes sg-backdrop-bloom {
+    from {
+      opacity: 0;
+      backdrop-filter: blur(0px);
+      -webkit-backdrop-filter: blur(0px);
+    }
+    to {
+      opacity: 1;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+  }
+
+  .sg-focus-card {
+    position: relative;
+    width: 100%;
+    max-width: 780px;
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    border-radius: 20px;
+    background: rgba(255, 253, 249, 0.96);
+    border: 1px solid rgba(30, 70, 56, 0.14);
+    box-shadow:
+      0 12px 32px rgba(28, 25, 21, 0.12),
+      0 28px 64px rgba(30, 70, 56, 0.16);
+    overflow: hidden;
+    animation: sg-card-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+  }
+
+  @keyframes sg-card-rise {
+    from {
+      opacity: 0;
+      transform: translateY(14px) scale(0.94);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .sg-focus-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 20px 24px 16px;
+    border-bottom: 1px solid rgba(30, 70, 56, 0.1);
+    background: linear-gradient(180deg, #F9F7F1 0%, rgba(255, 253, 249, 0.92) 100%);
+  }
+
+  .sg-focus-identity {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .sg-focus-avatar-ring {
+    width: 72px;
+    height: 72px;
+    flex: none;
+    border-radius: 50%;
+    padding: 2px;
+    background: #FFFFFF;
+    border: 3px solid var(--focus-accent, #1E4638);
+    box-shadow: 0 4px 14px rgba(28, 25, 21, 0.12);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+  }
+
+  .sg-focus-title-block {
+    min-width: 0;
+    display: grid;
+    gap: 4px;
+  }
+
+  .sg-focus-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sg-focus-urgency-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--focus-tint, rgba(45, 106, 79, 0.14));
+    color: var(--focus-accent, #1E4638);
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
+  .sg-focus-urgency-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--focus-accent, #1E4638);
+  }
+
+  .sg-focus-rule-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #ECE7DC;
+    color: #3E3A33;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
+  .sg-focus-name {
+    margin: 0;
+    font-family: var(--font-heading);
+    font-size: clamp(24px, 2.2vw, 30px);
+    line-height: 1.15;
+    color: #1C1915;
+  }
+
+  .sg-focus-location {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #5C564C;
+  }
+
+  .sg-focus-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .sg-focus-primary-btn {
+    min-height: 44px;
+    padding: 9px 18px;
+    border-radius: 12px;
+    border: 2px solid #1E4638;
+    background: #1E4638;
+    color: #FFFFFF;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .sg-focus-primary-btn:hover {
+    background: #16362B;
+    border-color: #16362B;
+  }
+
+  .sg-focus-assigned-chip {
+    font-size: 13.5px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: #E3EEE6;
+    color: #1E4638;
+  }
+
+  .sg-focus-close-btn {
+    width: 42px;
+    height: 42px;
+    min-height: 42px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid rgba(30, 70, 56, 0.18);
+    background: #FFFFFF;
+    color: #1C1915;
+    font-size: 17px;
+    line-height: 1;
+  }
+
+  .sg-focus-close-btn:hover {
+    background: #EFECE4;
+    border-color: #1E4638;
+    color: #1E4638;
+  }
+
+  .sg-focus-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 20px 24px;
+    display: grid;
+    gap: 18px;
+  }
+
+  /* Callout: Why KopiChat Flagged This */
+  .sg-focus-callout {
+    padding: 16px 18px;
+    border-radius: 14px;
+    background: #F9F7F1;
+    border: 1px solid rgba(30, 70, 56, 0.12);
+    border-left: 5px solid var(--focus-accent, #D97724);
+    display: grid;
+    gap: 10px;
+  }
+
+  .sg-focus-callout-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .sg-focus-callout-head h3 {
+    margin: 0;
+    font-family: var(--font-body);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #5C564C;
+  }
+
+  .sg-focus-summary {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: #1C1915;
+  }
+
+  .sg-focus-quote {
+    margin: 0;
+    padding: 12px 14px;
+    background: #FFFFFF;
+    border-left: 3px solid #1E4638;
+    border-radius: 0 10px 10px 0;
+  }
+
+  .sg-focus-quote-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #5C564C;
+    margin-bottom: 4px;
+  }
+
+  .sg-focus-quote p {
+    margin: 0;
+    font-size: 16px;
+    font-style: italic;
+    color: #1C1915;
+  }
+
+  .sg-focus-pain-note {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #F6EFD8;
+    border: 1px solid rgba(181, 137, 46, 0.28);
+    font-size: 14.5px;
+    color: #4A390E;
+  }
+
+  /* Quick Triage Controls */
+  .sg-focus-triage {
+    padding: 16px 18px;
+    border-radius: 14px;
+    background: #FFFFFF;
+    border: 1px solid rgba(30, 70, 56, 0.12);
+    display: grid;
+    gap: 12px;
+  }
+
+  .sg-focus-triage-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 12px;
+  }
+
+  @media (max-width: 680px) {
+    .sg-focus-triage-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .sg-focus-seg-group {
+    display: grid;
+    gap: 6px;
+  }
+
+  .sg-focus-seg-group legend {
+    margin: 0;
+  }
+
+  .sg-focus-seg {
+    display: flex;
+    border-radius: 11px;
+    overflow: hidden;
+    border: 1.5px solid #B5AEA0;
+    background: #F9F7F1;
+  }
+
+  .sg-focus-seg-option {
+    position: relative;
+    flex: 1 1 0;
+    margin: 0;
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .sg-focus-seg-option input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    opacity: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  .sg-focus-seg-option span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 6px 8px;
+    font-size: 14px;
+    color: #2A2622;
+    white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .sg-focus-seg-option + .sg-focus-seg-option span {
+    border-left: 1px solid rgba(30, 70, 56, 0.14);
+  }
+
+  .sg-focus-seg-option input:checked + span {
+    background: #1E4638;
+    color: #FFFFFF;
+  }
+
+  .sg-focus-seg-option input:checked + span::before {
+    content: "✓";
+    margin-right: 5px;
+  }
+
+  .sg-focus-urgency-select {
+    display: grid;
+    gap: 6px;
+  }
+
+  .sg-focus-urgency-select select {
+    min-height: 44px;
+    padding: 8px 38px 8px 12px;
+    font-size: 15px;
+    border: 1.5px solid #B5AEA0;
+    border-radius: 11px;
+  }
+
+  .sg-focus-reason-field input {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 15px;
+    border: 1.5px solid #B5AEA0;
+    border-radius: 11px;
+  }
+
+  .sg-focus-save-wrap {
+    display: flex;
+    align-items: flex-end;
+  }
+
+  /* 7-Day Call & Indicator Strip */
+  .sg-focus-strip {
+    display: grid;
+    gap: 12px;
+  }
+
+  .sg-focus-strip-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .sg-focus-strip-head h3 {
+    margin: 0;
+    font-family: var(--font-heading);
+    font-size: 20px;
+    color: #1C1915;
+  }
+
+  .sg-focus-full-link {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #1E4638;
+  }
+
+  .sg-focus-indicators {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: #F9F7F1;
+    border: 1px solid rgba(30, 70, 56, 0.1);
+  }
+
+  .sg-focus-call-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+
+  .sg-focus-call-row {
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: #FFFFFF;
+    border: 1px solid rgba(30, 70, 56, 0.1);
+    display: grid;
+    gap: 6px;
+  }
+
+  .sg-focus-call-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .sg-focus-call-day {
+    font-size: 14.5px;
+    font-weight: 700;
+    min-width: 72px;
+    color: #1C1915;
+  }
+
+  .sg-focus-call-status {
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: #ECE7DC;
+    color: #4A453D;
+  }
+
+  .sg-focus-call-status.status-completed {
+    background: #E3EEE6;
+    color: #1E4638;
+  }
+
+  .sg-focus-call-status.status-no_answer {
+    background: #F6EFD8;
+    color: #6B4F11;
+  }
+
+  .sg-focus-call-duration {
+    margin-left: auto;
+    font-size: 13.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #5C564C;
+  }
+
+  .sg-focus-call-headline {
+    margin: 0;
+    font-size: 14.5px;
+    color: #3E3A33;
+  }
+
+  .sg-focus-transcript summary {
+    min-height: 32px;
+    font-size: 13.5px;
+    color: #1E4638;
+  }
+
+  .sg-focus-transcript-body {
+    margin-top: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #F9F7F1;
+    border-left: 3px solid rgba(30, 70, 56, 0.35);
+    font-size: 14.5px;
+  }
+
+  /* Senior Context Footer */
+  .sg-focus-context {
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: #F4F1E8;
+    border: 1px solid rgba(30, 70, 56, 0.1);
+  }
+
+  .sg-focus-context-grid {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px 18px;
+  }
+
+  .sg-focus-context-grid dt {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #5C564C;
+  }
+
+  .sg-focus-context-grid dd {
+    margin: 3px 0 0;
+    font-size: 14.5px;
+    color: #1C1915;
+  }
+
+  .sg-focus-footer-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 24px;
+    border-top: 1px solid rgba(30, 70, 56, 0.1);
+    background: #F9F7F1;
+  }
+
+  .sg-focus-back-btn {
+    min-height: 42px;
+    padding: 8px 16px;
+    font-size: 14.5px;
+    border-color: #1E4638;
+    color: #1E4638;
+  }
+
+  .sg-focus-phone-cta {
+    font-size: 15px;
+    font-weight: 700;
+    color: #1E4638;
+  }
+}

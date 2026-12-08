@@ -63,7 +63,7 @@ function Shell({ children }: { children: ReactNode }) {
       <a className="skip-link" href="#main">Skip to content</a>
       <header className="top">
         <Link className="brand" to="/">
-          <img src="/branding/kopichat-logo.png" alt="KopiChat" width={1991} height={790} />
+          <img src="/branding/kopichat-logo.png" alt="KopiChat" width={1160} height={460} />
         </Link>
         {staff && current && (
           <nav className="nav" aria-label="Staff">
