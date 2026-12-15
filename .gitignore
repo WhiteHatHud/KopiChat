@@ -11,6 +11,7 @@ coverage/
 *.wav
 *.mp3
 *.log
+test-phases/recordings/
 .firebase/
 # Browser automation snapshots and screenshots (may show personal data)
 .playwright-mcp/
