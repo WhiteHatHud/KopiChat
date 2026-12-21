@@ -23,6 +23,7 @@ import {
   type Resident,
   type Store,
 } from '@kopichat/store';
+import { errorCode } from './errorCode.js';
 import { joinPcmChunks, muLawToPcm16, pcm16ToMuLaw, RateDownsampler24To8, RateUpsampler8To16 } from './audio.js';
 import type { ActiveEmergencyTracker, AcuteEscalationInput, AcuteEscalator } from './emergency.js';
 import type { LiveConnector, LiveHandlers, LiveSession, ToolCall, ToolScheduling } from './live.js';
@@ -974,7 +975,7 @@ export class VoiceCallSession {
           : { ...c, conversation: { endedBy: this.earlyEnd ?? 'stream_dropped', at: new Date().toISOString(), stream, ...(this.attemptId ? { attemptId: this.attemptId } : {}) } },
       );
     } catch (err) {
-      this.deps.log.error({ residentId, callId, err: (err as Error).message }, 'failed to record a stream that ended while starting');
+      this.deps.log.error({ residentId, callId, code: errorCode(err) }, 'failed to record a stream that ended while starting');
     }
   }
 
@@ -1043,7 +1044,7 @@ export class VoiceCallSession {
       saved = !stale && updated.analysisPending;
       raiseAlert = claimed;
     } catch (err) {
-      this.deps.log.error({ ...ids, err: (err as Error).message }, 'failed to save transcript');
+      this.deps.log.error({ ...ids, code: errorCode(err) }, 'failed to save transcript');
     }
     if (saved && raiseAlert && this.resident && this.deps.noResponse && (reason === 'silent_after_greeting' || reason === 'stopped_responding')) {
       try {
@@ -1054,7 +1055,7 @@ export class VoiceCallSession {
         );
       } catch (err) {
         // The saved escalation marker lets post-call analysis make the flag if this write failed.
-        this.deps.log.error({ ...ids, err: (err as Error).message }, 'failed to flag the unanswered checks');
+        this.deps.log.error({ ...ids, code: errorCode(err) }, 'failed to flag the unanswered checks');
       }
     }
     this.socket.close();
@@ -1062,7 +1063,7 @@ export class VoiceCallSession {
       try {
         await this.deps.analysis.request(ids.residentId, ids.callId, `s${this.streamNo}`);
       } catch (err) {
-        this.deps.log.error({ ...ids, err: (err as Error).message }, 'failed to queue analysis');
+        this.deps.log.error({ ...ids, code: errorCode(err) }, 'failed to queue analysis');
       }
     }
     this.deps.log.info({ ...ids, reason, turns: transcript.length, endChecks: this.endChecks }, 'conversation ended');

@@ -11,7 +11,9 @@ export interface SignalClaimParts {
 
 /**
  * The id of a signal's claim: a full SHA-256 over the organization, resident, source, call and attempt,
- * so another organization, call or attempt can never collide with it.
+ * joined with `|`. For the id formats in use (store ids, `YYYY-MM-DD-n` call ids, `[\w.-]` attempt ids, fixed
+ * source labels) no part contains `|`, so two different signals do not collide; a new id format that
+ * could contain `|` must encode its parts first.
  */
 export function buildSignalClaimId(p: SignalClaimParts & { orgId: string; residentId: string }): string {
   return createHash('sha256').update([p.orgId, p.residentId, p.source, p.callId, p.attemptId].join('|')).digest('hex');
@@ -23,6 +25,19 @@ export function buildSignalClaimId(p: SignalClaimParts & { orgId: string; reside
  */
 export function silenceClaimFor(i: { callId: string; attemptId?: string; stream?: number }): SignalClaimParts {
   return { source: 'silence', callId: i.callId, attemptId: i.attemptId ?? (i.stream !== undefined ? `s${i.stream}` : 'legacy') };
+}
+
+/** Equality-only reads return at most this many open cases of a rule, in document-id order, in both stores. */
+export const OPEN_CASE_CANDIDATES = 5;
+
+/**
+ * Which open case a claim joins when a resident has more than one of a rule (the unkeyed race the ADR
+ * tolerates): the earliest first detection, then the lowest id. Both stores fetch the first
+ * `OPEN_CASE_CANDIDATES` by id with equality filters only and choose with this, so they agree.
+ */
+export function chooseOpenCase(cases: StoredCase[]): StoredCase | null {
+  const sorted = [...cases].sort((a, b) => a.firstDetectedAt.localeCompare(b.firstDetectedAt) || a.id.localeCompare(b.id));
+  return sorted[0] ?? null;
 }
 
 export interface KeyedSignalInput extends SignalClaimParts {

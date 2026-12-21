@@ -1,4 +1,4 @@
-import { enqueueAlertDispatches, type TaskQueue } from '@kopichat/cloud';
+import { buildAlertDispatchTask, type TaskQueue } from '@kopichat/cloud';
 import { createSilenceEscalation, type SilencePattern } from '@kopichat/core';
 import { persistImpactSignals, silenceClaimFor, type Resident, type Store } from '@kopichat/store';
 
@@ -35,7 +35,8 @@ export class SilenceEscalationHandler implements SilenceEscalator {
     // Nothing was committed if the store failed (the error reaches the caller). Entries that are
     // already committed but not yet sent come back as pending on a replay, so a failed enqueue is
     // recovered by a repeat or by the notifier's sweep; task names make a repeat harmless.
-    if (notifications) await enqueueAlertDispatches(notifications, outbox.map((e) => e.id));
+    // Under each entry's stored attempt count, as the notifier's sweep queues them.
+    if (notifications) await Promise.allSettled(outbox.map((e) => notifications.enqueue(buildAlertDispatchTask(e.id, e.attempts))));
     return changes[0]!.caseId;
   }
 }

@@ -353,15 +353,26 @@ describe('after-stream when the store misbehaves', () => {
     expect(redirect(res.body)).toContain('attempt=att-1');
   });
 
-  it('reports a rejected read to the diagnostics hook as a store error', async () => {
+  it('logs a rejected read as a store error with its code, never its message', async () => {
     const ctx = await fresh();
     const seen: unknown[] = [];
-    const app = createTelephonyServer({ ...ctx.deps, onDiagnostic: (d) => void seen.push(d), verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN });
+    const lines: string[] = [];
+    const stream = { write: (l: string) => void lines.push(l) };
+    const app = createTelephonyServer({
+      ...ctx.deps,
+      onDiagnostic: (d) => void seen.push(d),
+      verifier: new FakeVerifier(),
+      twilioAuthToken: AUTH_TOKEN,
+      logger: { level: 'warn', stream } as never,
+    });
     ctx.store.getCall = async () => {
-      throw new Error('permission denied');
+      throw Object.assign(new Error('permission denied for +6591234567'), { code: 7 });
     };
     expect((await post(app)).statusCode).toBe(200);
-    expect(seen).toEqual([{ reason: 'store_error', step: 'first_read', error: 'permission denied' }]);
+    expect(seen).toEqual([{ reason: 'store_error', step: 'first_read', code: '7' }]);
+    const logged = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => /after-stream could not/.test(String(l.msg)));
+    expect(logged).toMatchObject({ residentId: 'res-1', callId: '2026-10-02-0', reason: 'store_error', step: 'first_read', code: '7' });
+    expect(lines.join('')).not.toMatch(/6591234567|\+65/);
   });
 
   it('defers when the resident read rejects, and when the transaction rejects', async () => {

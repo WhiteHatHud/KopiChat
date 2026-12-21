@@ -2,7 +2,7 @@ import { createHealthyBreaker, initMonthlyBudget, type GatewayBreaker, type Spen
 import { FieldPath, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { buildMembershipKey, sortMembersByJoinDate, type AuditEntry, type Invitation, type Membership, type Organization } from './accounts.js';
 import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, OutboxStatus, Resident, SignalClaim, StoredCase } from './model.js';
-import { changeFromClaim, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
+import { changeFromClaim, chooseOpenCase, OPEN_CASE_CANDIDATES, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
 import { NotFoundError, type AccountStore, type CaseMutation, type ListCallsOptions, type Roster, type Store } from './types.js';
 
 const BATCH_LIMIT = 400;
@@ -187,9 +187,15 @@ export class FirestoreStore implements Store, AccountStore {
         };
       }
       const byStatus = async (status: 'open' | 'in_progress') =>
-        (await tx.get(this.casesCol().where('residentId', '==', i.residentId).where('rule', '==', i.detection.rule).where('status', '==', status).limit(1))).docs[0];
+        chooseOpenCase(
+          (
+            await tx.get(
+              this.casesCol().where('residentId', '==', i.residentId).where('rule', '==', i.detection.rule).where('status', '==', status).limit(OPEN_CASE_CANDIDATES),
+            )
+          ).docs.map((d) => d.data() as StoredCase),
+        );
       const found = (await byStatus('open')) ?? (await byStatus('in_progress'));
-      const open = found ? (found.data() as StoredCase) : null;
+      const open = found;
       const plan = planKeyedSignal(open, i);
       const caseRef = this.casesCol().doc(plan.next.id);
       if (plan.isNew && (await tx.get(caseRef)).exists) throw new Error(`Case ${plan.next.id} already exists`);

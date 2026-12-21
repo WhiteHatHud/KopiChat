@@ -603,9 +603,9 @@ describe('diagnostics: a failed store call is told apart from a slow one', () =>
     ['resident', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getResident = boom)],
     ['breaker', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getGatewayBreaker = boom)],
     ['decision', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.updateCall = boom)],
-  ])('reports a rejected %s as store_error with the message, and defers as for a timeout', async (step, brk) => {
+  ])('reports a rejected %s as store_error with a code and never the message, and defers as for a timeout', async (step, brk) => {
     const { seen, xml } = await diagnosed(brk);
-    expect(seen).toEqual([{ reason: 'store_error', step, error: 'permission denied' }]);
+    expect(seen).toEqual([{ reason: 'store_error', step, code: 'Error' }]);
     expect(xml).toContain('<Redirect');
   });
 
@@ -622,5 +622,27 @@ describe('diagnostics: a failed store call is told apart from a slow one', () =>
   it('reports nothing for a normal answer', async () => {
     const { seen } = await diagnosed(() => {});
     expect(seen).toEqual([]);
+  });
+
+  it('reports the numeric or string code of a failure, and never its message, even when the message holds a phone number', async () => {
+    for (const [thrown, code] of [
+      [Object.assign(new Error('could not read +6591234567'), { code: 14 }), '14'],
+      [Object.assign(new Error('could not read +6591234567'), { code: 'UNAVAILABLE' }), 'UNAVAILABLE'],
+      [new TypeError('could not read +6591234567'), 'TypeError'],
+      ['plain string +6591234567', 'unknown'],
+    ] as const) {
+      const { seen } = await diagnosed((c) => void (c.store.getResident = () => Promise.reject(thrown)));
+      expect(seen).toEqual([{ reason: 'store_error', step: 'resident', code }]);
+      expect(JSON.stringify(seen)).not.toMatch(/6591234567|\+65/);
+    }
+  });
+
+  it('labels a failed retry enqueue as a queue error, not a store error', async () => {
+    const ctx = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'gateway_error', 3) });
+    const seen: unknown[] = [];
+    ctx.deps.onDiagnostic = (d) => void seen.push(d);
+    ctx.queue.enqueue = () => Promise.reject(Object.assign(new Error('queue refused +6591234567'), { code: 7 }));
+    await handlePostStreamTwiml(ctx.deps, IDS, 'att-3');
+    expect(seen).toEqual([{ reason: 'queue_error', step: 'retry_enqueue', code: '7' }]);
   });
 });

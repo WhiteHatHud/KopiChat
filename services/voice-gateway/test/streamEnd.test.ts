@@ -545,7 +545,7 @@ describe('ADR 0008: the no-response alert', () => {
     const ctx = await setup();
     Object.assign(ctx.deps, { noResponse: handler(ctx) });
     ctx.store.applyKeyedSignal = async () => {
-      throw new Error('contention exhausted');
+      throw Object.assign(new Error('write failed for +6591234567'), { code: 10 });
     };
     await escalateWith(ctx);
     expect((await calls(ctx)).conversation).toMatchObject({ noResponseEscalated: true, silenceAlertAttemptId: 'att-1' });
@@ -570,11 +570,18 @@ describe('ADR 0008: the no-response alert', () => {
     expect(await ctx.store.getSignalClaim(claimFor('s1'))).toMatchObject({ caseId: ending.noResponseCaseId });
   });
 
-  it('leaves the entries pending when the queue fails, and a replay hands them to the queue without new entries', async () => {
+  it('leaves the entries pending when the queue fails, and a replay queues them under their task names, once', async () => {
     const ctx = await setup();
-    const tasks: string[] = [];
+    const names: string[] = [];
     let failing = true;
-    const notifications = { async enqueue(t: { name: string }) { if (failing) throw new Error('queue down'); tasks.push(t.name); return 'created' as const; } };
+    const notifications = {
+      async enqueue(t: { name: string }) {
+        if (failing) throw new Error('queue down');
+        if (names.includes(t.name)) return 'exists' as const; // Cloud Tasks drops a repeated name
+        names.push(t.name);
+        return 'created' as const;
+      },
+    };
     const h = new SilenceEscalationHandler({ store: ctx.store, notifications, appBaseUrl: 'https://app.example', newId: () => 'unused' });
     const resident = (await ctx.store.getResident(IDS.residentId))!;
     const input = { resident, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', claim: { callId: IDS.callId, attemptId: 'att-1' } };
@@ -582,11 +589,32 @@ describe('ADR 0008: the no-response alert', () => {
     const entries = await ctx.store.listOutboxByCase(caseId);
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.every((e) => e.status === 'pending')).toBe(true);
-    expect(tasks).toEqual([]);
+    expect(names).toEqual([]);
     failing = false;
     expect(await h.flag(input)).toBe(caseId);
-    expect(tasks).toHaveLength(entries.length);
+    expect([...names].sort()).toEqual(entries.map((e) => `outbox-${e.id}-a0`).sort());
+    // A third raise finds the same pending entries and the same names: nothing new is queued.
+    expect(await h.flag(input)).toBe(caseId);
+    expect(names).toHaveLength(entries.length);
     expect((await ctx.store.listOutboxByCase(caseId)).length).toBe(entries.length);
+  });
+
+  it('queues a replayed entry under the attempt count it has stored, as the notifier sweep does', async () => {
+    const ctx = await setup();
+    const names: string[] = [];
+    let failing = true;
+    const notifications = { async enqueue(t: { name: string }) { if (failing) throw new Error('queue down'); names.push(t.name); return 'created' as const; } };
+    const h = new SilenceEscalationHandler({ store: ctx.store, notifications, appBaseUrl: 'https://app.example', newId: () => 'unused' });
+    const resident = (await ctx.store.getResident(IDS.residentId))!;
+    const input = { resident, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', claim: { callId: IDS.callId, attemptId: 'att-1' } };
+    const caseId = await h.flag(input);
+    const [first, ...others] = await ctx.store.listOutboxByCase(caseId);
+    await ctx.store.updateOutbox(first!.id, (e) => ({ ...e, attempts: 3 }));
+    failing = false;
+    await h.flag(input);
+    expect(names).toContain(`outbox-${first!.id}-a3`);
+    expect(names).not.toContain(`outbox-${first!.id}-a0`);
+    for (const e of others) expect(names).toContain(`outbox-${e.id}-a0`);
   });
 
   it('does not claim the alert again when the ending already holds it', async () => {

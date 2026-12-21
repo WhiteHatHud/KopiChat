@@ -1,7 +1,7 @@
 import { createHealthyBreaker, initMonthlyBudget, type GatewayBreaker, type SpendLedger } from '@kopichat/core';
 import { buildMembershipKey, sortMembersByJoinDate, type AuditEntry, type Invitation, type Membership, type Organization } from './accounts.js';
 import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, OutboxStatus, Resident, SignalClaim, StoredCase } from './model.js';
-import { changeFromClaim, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
+import { changeFromClaim, chooseOpenCase, OPEN_CASE_CANDIDATES, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
 import { compareScanCursor } from './retention.js';
 import { NotFoundError, type AccountStore, type CaseMutation, type ListCallsOptions, type Roster, type Store } from './types.js';
 
@@ -127,8 +127,12 @@ export class MemoryStore implements Store, AccountStore {
         outbox: existing.outboxIds.flatMap((id) => (this.outbox.has(id) ? [clone(this.outbox.get(id)!)] : [])),
       };
     }
-    const mine = [...this.cases.values()].filter((c) => c.residentId === i.residentId && c.rule === i.detection.rule);
-    const open = mine.find((c) => c.status === 'open') ?? mine.find((c) => c.status === 'in_progress') ?? null;
+    const byStatus = (status: StoredCase['status']) =>
+      [...this.cases.values()]
+        .filter((c) => c.residentId === i.residentId && c.rule === i.detection.rule && c.status === status)
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .slice(0, OPEN_CASE_CANDIDATES);
+    const open = chooseOpenCase(byStatus('open')) ?? chooseOpenCase(byStatus('in_progress'));
     const plan = planKeyedSignal(open ? clone(open) : null, i);
     if (plan.isNew && this.cases.has(plan.next.id)) throw new Error(`Case ${plan.next.id} already exists`);
     this.cases.set(plan.next.id, clone(plan.next));

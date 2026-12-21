@@ -10,6 +10,7 @@ import {
   type Resident,
 } from '@kopichat/store';
 import { enqueueCheckInRetry, type CallDeps } from './calls.js';
+import { errorCode } from './errorCode.js';
 import { escapeTwimlText, renderMediaStreamTwiml, TelephonyError } from './twilio.js';
 
 /** Media streams per call: the first one plus reconnects after the gateway drops. */
@@ -271,15 +272,19 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
       : `<Response>${renderSay(deps, "I'm sorry, we're having a technical problem, so we can't talk right now. Goodbye.")}<Hangup/></Response>`;
   // A timeout and a rejection both leave the state unknown and are answered the same way; the
   // difference is only reported, so a permanent store failure is not mistaken for slowness.
-  const bounded = async <T>(step: string, ms: number, work: Promise<T>): Promise<T | typeof TIMED_OUT> => {
-    let failure: Error | undefined;
-    const out = await within(ms, work.catch((e: unknown) => {
-      failure = e instanceof Error ? e : new Error(String(e));
-      throw e;
-    }));
+  const bounded = async <T>(step: string, ms: number, work: Promise<T>, reason: 'store_error' | 'queue_error' = 'store_error'): Promise<T | typeof TIMED_OUT> => {
+    let failure: { code: string } | undefined;
+    const out = await within(
+      ms,
+      work.catch((e: unknown) => {
+        failure = { code: errorCode(e) };
+        throw e;
+      }),
+    );
     if (out === TIMED_OUT) {
       try {
-        deps.onDiagnostic?.(failure ? { reason: 'store_error', step, error: failure.message } : { reason: 'timeout', step });
+        // Only the step, the reason and a code: a message can carry a phone number.
+        deps.onDiagnostic?.(failure ? { reason, step, code: failure.code } : { reason: 'timeout', step });
       } catch {
         // A reporting hook must never change the answer.
       }
@@ -376,6 +381,8 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
             attempt: latest.attempt,
             ...(latest.consentRevision ? { consentRevision: latest.consentRevision } : {}),
           }),
+          // The step reads the resident and enqueues; a failure in it is reported as a queue error.
+          'queue_error',
         )) === true;
       const text = d.down
         ? "I'm sorry, our system isn't working at the moment, so we can't talk today. Your care team can see that we could not reach you. Goodbye."

@@ -1,7 +1,7 @@
 import type { Detection } from '@kopichat/core';
 import { describe, expect, it } from 'vitest';
 import { hashOutboxKey, persistImpactSignals } from '../src/detections.js';
-import { buildSignalClaimId, silenceClaimFor } from '../src/signalClaims.js';
+import { buildSignalClaimId, chooseOpenCase, silenceClaimFor } from '../src/signalClaims.js';
 import { MemoryStore } from '../src/memory.js';
 import type { Resident, StoredCase } from '../src/model.js';
 
@@ -102,10 +102,12 @@ describe('one signal, one case', () => {
     expect(new Set(entries.map((e) => e.id)).size).toBe(entries.length);
   });
 
-  it('keeps the signal in one case when an unkeyed caller opens an I1 case between a flagger’s first look and its write', async () => {
+  it('keeps the signal in one case when writer A has read the claim and is held before it commits', async () => {
+    // Writer A reads the claim (absent) and is held; an unkeyed caller opens an I1 case and writer B
+    // applies the same claim; then A goes on. (A MemoryStore body is atomic, so the pause is placed
+    // around it: A's read is stale by the time it commits. A real interleaving inside Firestore's
+    // transaction needs the emulator.)
     const store = new MemoryStore();
-    // Flagger A is held just before it reaches the store; an unkeyed caller opens an I1 case, flagger B
-    // applies the same claim and merges there; then A resumes.
     const apply = store.applyKeyedSignal.bind(store);
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -113,6 +115,7 @@ describe('one signal, one case', () => {
     store.applyKeyedSignal = async (input) => {
       if (first) {
         first = false;
+        expect(await store.getSignalClaim(input.claimId)).toBeNull(); // A's read
         await gate;
       }
       return apply(input);
@@ -122,9 +125,14 @@ describe('one signal, one case', () => {
     const b = await persistImpactSignals(store, resident, [silence()], opts('att-1'));
     release();
     const ra = await a;
+    expect(b.replayed).toBe(false);
+    expect(ra.replayed).toBe(true);
     expect(ra.changes[0]!.caseId).toBe(b.changes[0]!.caseId);
-    const holding = (await store.listCasesByResident('res-1')).filter((c) => c.detections.some((d) => d.noResponse));
-    expect(holding).toHaveLength(1);
+    const cases = await store.listCasesByResident('res-1');
+    expect(cases).toHaveLength(1);
+    expect(cases[0]!.detections.filter((d) => d.noResponse)).toHaveLength(1);
+    const entries = await store.listOutboxByCase(cases[0]!.id);
+    expect(new Set(entries.map((e) => e.id)).size).toBe(entries.length);
   });
 
   it('prefers an open case to an in-progress one', async () => {
@@ -198,5 +206,37 @@ describe('distinct signals and callers without a claim', () => {
     const [c] = await store.listCasesByResident('res-1');
     expect(c!.detections).toHaveLength(2);
     expect(c).not.toHaveProperty('signalKeys');
+  });
+});
+
+describe('which open case a claim joins', () => {
+  const mk = (id: string, firstDetectedAt: string, status: StoredCase['status'] = 'open'): StoredCase =>
+    ({ id, residentId: 'res-1', orgId: 'org-1', rule: 'I1', autoUrgency: 'emergency', status, detections: [], firstDetectedAt, updatedAt: firstDetectedAt, notifications: [] }) as unknown as StoredCase;
+
+  it('chooses the earliest first detection, then the lowest id, whatever order the cases arrive in', () => {
+    const a = mk('case-a', '2026-10-01T00:00:00.000Z');
+    const b = mk('case-b', '2026-10-01T00:00:00.000Z');
+    const c = mk('case-c', '2026-09-01T00:00:00.000Z');
+    expect(chooseOpenCase([b, a])!.id).toBe('case-a');
+    expect(chooseOpenCase([b, a, c])!.id).toBe('case-c');
+    expect(chooseOpenCase([])).toBeNull();
+  });
+
+  it('joins the same case in the store, however the cases were inserted, and prefers open to in progress', async () => {
+    for (const order of [['case-b', 'case-a'], ['case-a', 'case-b']]) {
+      const store = new MemoryStore();
+      const when = { 'case-a': '2026-10-01T00:00:00.000Z', 'case-b': '2026-10-02T00:00:00.000Z' } as Record<string, string>;
+      for (const id of order) await store.putCase(mk(id, when[id]!));
+      await store.putCase(mk('case-0', '2026-01-01T00:00:00.000Z', 'in_progress'));
+      const r = await persistImpactSignals(store, resident, [silence()], opts('att-1'));
+      expect(r.changes[0]!.caseId).toBe('case-a');
+    }
+  });
+
+  it('looks only at the first five open cases by id, as the Firestore query does, so both stores agree', async () => {
+    const store = new MemoryStore();
+    for (let i = 1; i <= 6; i++) await store.putCase(mk(`case-${i}`, i === 6 ? '2020-01-01T00:00:00.000Z' : `2026-10-0${i}T00:00:00.000Z`));
+    const r = await persistImpactSignals(store, resident, [silence()], opts('att-1'));
+    expect(r.changes[0]!.caseId).toBe('case-1');
   });
 });
