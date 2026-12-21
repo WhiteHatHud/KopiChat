@@ -51,16 +51,21 @@ function twilioPost(path: string, params: Record<string, string>, signWith = AUT
 
 const legs = async (ctx: Awaited<ReturnType<typeof setup>>) => (await ctx.store.getCall('res-1', IDS.callId))!.emergency!.legs!;
 const leg = async (ctx: Awaited<ReturnType<typeof setup>>, recipient: 'family' | 'staff') => (await legs(ctx)).find((l) => l.recipient === recipient)!;
-const status = (ctx: Awaited<ReturnType<typeof setup>>, recipient: string, sid: string, CallStatus: string, extra: Record<string, string> = {}) =>
-  ctx.app.inject(twilioPost(`/twilio/leg-status?${QUERY}&leg=${recipient}`, { CallSid: sid, CallStatus, ...extra }));
+/** The attempt id the dial request carried, which Twilio sends back in the callback URL. */
+const attemptOf = (ctx: Awaited<ReturnType<typeof setup>>, to: string) => new URL(ctx.telephony.calls.filter((c) => c.to === to).at(-1)!.statusCallbackUrl!).searchParams.get('attempt')!;
+const TO = { family: '+6591230002', staff: '+6561230000' } as const;
+const callbackPath = (ctx: Awaited<ReturnType<typeof setup>>, recipient: 'family' | 'staff', attempt = attemptOf(ctx, TO[recipient])) =>
+  `/twilio/leg-status?${QUERY}&leg=${recipient}&attempt=${encodeURIComponent(attempt)}`;
+const status = (ctx: Awaited<ReturnType<typeof setup>>, recipient: string, sid: string, CallStatus: string, extra: Record<string, string> = {}, attempt?: string) =>
+  ctx.app.inject(twilioPost(recipient === 'family' || recipient === 'staff' ? callbackPath(ctx, recipient, attempt) : `/twilio/leg-status?${QUERY}&leg=${recipient}&attempt=x`, { CallSid: sid, CallStatus, ...extra }));
 
 describe('emergency alert call outcomes (D3, record-only)', () => {
   it('records the provider accepting each leg, with the id Twilio returned', async () => {
     const ctx = await setup();
     await initiateEmergencyBridge(ctx.deps, IDS);
     expect(await legs(ctx)).toEqual([
-      { recipient: 'family', to: '+6591230002', providerCallId: FAMILY_SID, outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
-      { recipient: 'staff', to: '+6561230000', providerCallId: STAFF_SID, outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
+      { recipient: 'family', to: '+6591230002', attemptId: attemptOf(ctx, TO.family), providerCallId: FAMILY_SID, outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
+      { recipient: 'staff', to: '+6561230000', attemptId: attemptOf(ctx, TO.staff), providerCallId: STAFF_SID, outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
     ]);
   });
 
@@ -134,7 +139,7 @@ describe('emergency alert call outcomes (D3, record-only)', () => {
     const ctx = await setup();
     await initiateEmergencyBridge(ctx.deps, IDS);
     const before = await legs(ctx);
-    const path = `/twilio/leg-status?${QUERY}&leg=family`;
+    const path = callbackPath(ctx, 'family');
     const params = { CallSid: FAMILY_SID, CallStatus: 'in-progress' };
     expect((await ctx.app.inject(twilioPost(path, params, 'wrong-token'))).statusCode).toBe(403);
     expect((await ctx.app.inject({ ...twilioPost(path, params), headers: { 'content-type': 'application/x-www-form-urlencoded' } })).statusCode).toBe(403);
@@ -164,6 +169,70 @@ describe('emergency alert call outcomes (D3, record-only)', () => {
     const result = await initiateEmergencyBridge(ctx.deps, IDS);
     expect(result.outcome).toBe('placed');
     expect((await legs(ctx)).every((l) => l.outcome === 'accepted')).toBe(true);
+  });
+});
+
+describe('one dial attempt per claim (at-least-once, best-effort)', () => {
+  const claim = (attemptId: string, extra: Record<string, unknown> = {}) => ({ recipient: 'family' as const, to: TO.family, claimedAt: NOW.toISOString(), attemptId, ...extra });
+
+  it('ignores a delayed callback from an earlier attempt once the leg has been claimed again', async () => {
+    const ctx = await setup();
+    await initiateEmergencyBridge(ctx.deps, IDS);
+    const first = attemptOf(ctx, TO.family);
+    // The first attempt's claim is lost and a retry takes the leg over; its dial is the one that counts.
+    await ctx.store.updateCall('res-1', IDS.callId, (c) => ({
+      ...c,
+      emergency: { ...c.emergency!, legs: c.emergency!.legs!.map((l) => (l.recipient === 'family' ? claim('attempt-2') : l)) },
+    }));
+    const before = await legs(ctx);
+    expect((await status(ctx, 'family', FAMILY_SID, 'no-answer', {}, first)).statusCode).toBe(204);
+    expect((await status(ctx, 'family', 'CA-anything', 'ringing', {}, first)).statusCode).toBe(204);
+    expect(await legs(ctx)).toEqual(before);
+  });
+
+  it('ignores a callback with no attempt id, or the wrong one, for a leg that has an attempt', async () => {
+    const ctx = await setup();
+    await initiateEmergencyBridge(ctx.deps, IDS);
+    const before = await legs(ctx);
+    const noAttempt = `/twilio/leg-status?${QUERY}&leg=family`;
+    expect((await ctx.app.inject(twilioPost(noAttempt, { CallSid: FAMILY_SID, CallStatus: 'failed' }))).statusCode).toBe(204);
+    expect((await status(ctx, 'family', FAMILY_SID, 'failed', {}, 'not-the-attempt')).statusCode).toBe(204);
+    expect(await legs(ctx)).toEqual(before);
+  });
+
+  it('does not bind a callback SID to a leg that has not been dialled by that attempt', async () => {
+    const ctx = await setup();
+    await initiateEmergencyBridge(ctx.deps, IDS);
+    await ctx.store.updateCall('res-1', IDS.callId, (c) => ({
+      ...c,
+      emergency: { ...c.emergency!, legs: c.emergency!.legs!.map((l) => (l.recipient === 'family' ? claim('attempt-2') : l)) },
+    }));
+    await status(ctx, 'family', 'CA-stranger', 'in-progress', {}, 'attempt-1');
+    expect((await leg(ctx, 'family')).providerCallId).toBeUndefined();
+  });
+
+  it('keeps a newer claim when a stale attempt finishes dialling, and does not take over its SID', async () => {
+    const ctx = await setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    ctx.telephony.next = async (req) => {
+      await gate;
+      return { providerCallId: `CA-stale-${req.to}` };
+    };
+    const stale = initiateEmergencyBridge(ctx.deps, IDS);
+    await new Promise((r) => setTimeout(r, 5));
+    // The stale attempt's claim has expired and another delivery has taken the family leg.
+    await ctx.store.updateCall('res-1', IDS.callId, (c) => ({
+      ...c,
+      emergency: { ...c.emergency!, legs: c.emergency!.legs!.map((l) => (l.recipient === 'family' ? claim('attempt-2') : l)) },
+    }));
+    release();
+    const result = await stale;
+    expect(await leg(ctx, 'family')).toEqual(claim('attempt-2'));
+    // The staff leg was still this attempt's, and is recorded.
+    expect(await leg(ctx, 'staff')).toMatchObject({ providerCallId: 'CA-stale-+6561230000', outcome: 'accepted' });
+    // It does not report a clean transfer while another delivery owns a leg.
+    expect(result.outcome).toBe('retry_later');
   });
 });
 
@@ -229,6 +298,29 @@ describe('acknowledgement is separate from answering', () => {
     expect(xml).toContain('Connecting you to Tan Mei Ling now.');
     expect(Date.now() - started).toBeLessThan(3000);
   }, 10_000);
+
+  it('decides again after the wait: a call that ended during the write is not connected', async () => {
+    const ctx = await setup();
+    await initiateEmergencyBridge(ctx.deps, IDS);
+    const real = ctx.store.updateCall.bind(ctx.store);
+    ctx.store.updateCall = async (r, c, fn) => {
+      const out = await real(r, c, fn);
+      // The senior hangs up while the press is being recorded.
+      await real(r, c, (x) => ({ ...x, status: 'completed', endedAt: NOW.toISOString() }));
+      return out;
+    };
+    const xml = await handleEmergencyKeypress(ctx.deps, IDS, '1', FAMILY_SID);
+    expect(xml).toContain('has already ended');
+    expect(xml).not.toContain('<Conference');
+  });
+
+  it('does not accept a scheduled call that has no Twilio id of its own or no emergency record', async () => {
+    const ctx = await setup();
+    await ctx.store.updateCall('res-1', IDS.callId, (c) => ({ ...c, status: 'scheduled', providerCallId: undefined }));
+    expect(await handleEmergencyKeypress(ctx.deps, IDS, '1', FAMILY_SID)).toContain('has already ended');
+    await ctx.store.updateCall('res-1', IDS.callId, (c) => ({ ...c, status: 'scheduled', providerCallId: 'CA1', emergency: undefined }));
+    expect(await handleEmergencyKeypress(ctx.deps, IDS, '1', FAMILY_SID)).toContain('has already ended');
+  });
 
   it('passes the alert call id from the signed alert-response route', async () => {
     const ctx = await setup();

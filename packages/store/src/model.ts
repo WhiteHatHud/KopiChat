@@ -311,6 +311,11 @@ export interface EmergencyLeg {
    * recent claim alone, and takes over one old enough that its owner is likely to have gone.
    */
   claimedAt?: string;
+  /**
+   * Names the dial attempt that owns this leg. It travels in the status callback URL, so a callback
+   * or a write belonging to an earlier attempt, whose claim has since been taken over, is ignored.
+   */
+  attemptId?: string;
   /** The latest outcome Twilio reported for the alert call (see `EmergencyLegOutcome`). */
   outcome?: EmergencyLegOutcome;
   /** When `outcome` last changed. */

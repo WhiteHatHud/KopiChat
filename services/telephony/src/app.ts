@@ -134,8 +134,8 @@ export function createTelephonyServer(deps: TelephonyAppDeps): FastifyInstance {
     if (!params) return reply;
     const ids = parseIds(req.query);
     if (!ids) return reply.status(400).send({ error: 'residentId and callId are required' });
-    const leg = (req.query as { leg?: string }).leg;
-    const result = await recordLegStatus(deps, ids, leg, params);
+    const { leg, attempt } = req.query as { leg?: string; attempt?: string };
+    const result = await recordLegStatus(deps, ids, leg, attempt, params);
     // No phone numbers here: Twilio's callback carries them, and these lines are read widely.
     req.log.info({ ...ids, leg, twilioStatus: params.CallStatus, errorCode: params.ErrorCode, result }, 'emergency leg status');
     return reply.status(204).send();

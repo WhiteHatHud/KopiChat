@@ -48,7 +48,12 @@ A `start` event is accepted only when all of these hold. Otherwise the socket is
 - The call status is `scheduled` or `in_progress`.
 - The stream token matches, the resident is active, consent is valid and media is not expired (unchanged).
 - If the call already has a Twilio call id, the `start` event names the same one. A `start` that names none is refused.
+- The `start` event names a Twilio call id (a non-empty `callSid`), even before the call has one recorded.
 - The call has fewer than `MAX_STREAMS_PER_CALL` (3) streams. The slot is taken in the same `updateCall` that increments `streams`, so two simultaneous starts cannot both take the last one. `MAX_STREAMS_PER_CALL` mirrors telephony's `MAX_STREAMS`, which stays the limit telephony reconnects to.
+
+The status, stream token, media expiry and Twilio call id are checked again inside the same write that takes the slot, on the current record, not only on the first read. The status webhook can bind a Twilio id, and the token or media state can change, between the two. The write may be run more than once by the store, so its flags are reset on every run.
+
+Once the slot is taken, the socket's ending is always recorded. A close while the start is still reading its context, or while the slot is being taken, is written as `stream_dropped`. Otherwise the call would show a used stream and no ending, and a later Twilio `completed` would read as a reached check-in.
 
 Reconnection limits from ADR 0001 (`maxLiveSessions` per stream) and ADR 0002 (`MAX_STREAMS`, the breaker) are unchanged.
 
@@ -69,6 +74,7 @@ Twilio's documentation says Media Streams WebSocket handshakes carry `X-Twilio-S
 
 - Each alert call is placed with a `statusCallbackUrl` for `/twilio/leg-status?residentId=…&callId=…&leg=family|staff`. A call has at most one leg per recipient, so `leg` identifies it and no phone number appears in any URL.
 - The route verifies Twilio's signature like every other Twilio route. It answers 204 and only records.
+- Each dial attempt has an id (`attemptId`), written on the leg when it is claimed and carried in the callback URL (`&attempt=`). A callback is recorded only if its attempt id is the leg's, and its Twilio call id is the leg's (or the leg has none yet). The write that records what an attempt dialled does the same. So after a claim expires and a retry takes the leg over, a late callback or a late placement from the earlier attempt is ignored, and cannot clear the newer claim or replace its call id. A transfer that finds it lost a leg this way answers `retry_later`. A leg written before attempt ids existed accepts only a callback with no attempt id and its own call id. Ignored writes are not logged, because `CallDeps` has no logger; this is a gap.
 - `EmergencyLeg.outcome` is one of `accepted` (Twilio returned a call id), `ringing`, `answered`, then a final state: `completed` (answered, then ended), `no_answer`, `busy`, `failed` (with `errorCode` when given) or `canceled`. Times are kept as `acceptedAt`, `ringingAt`, `answeredAt`, `endedAt`, `outcomeAt`.
 - Outcomes only move forward. A final state is never overwritten. A late or repeated callback (ringing after answered, say) changes nothing, except that a time not yet known is filled in. A callback that names a different Twilio call id than the leg's is ignored.
 - `acknowledgedAt` is set when the person on the alert call presses 1. It is separate from `answeredAt`, which a voicemail greeting also sets. The press is recorded even if the senior's call has already ended, and a failure to record it never stops them being connected, and the write is given one second at most, so a slow one cannot delay it either.
@@ -77,7 +83,7 @@ Twilio's documentation says Media Streams WebSocket handshakes carry `X-Twilio-S
 
 ### 5. Two faults fixed on the way (A6, A7)
 
-- **A6.** A press of 1 connects the caller when the senior's call is `scheduled` or `in_progress` and has no `endedAt`. Only a final status or an end time says it is over.
+- **A6.** A press of 1 connects the caller when the senior's call is `in_progress`, or `scheduled` with an emergency record and its own Twilio id, and has no `endedAt`. Only a final status or an end time says it is over. The call is read again after the bounded acknowledgement write, so a hang-up during the wait is seen.
 - **A7.** `initiateEmergencyBridge` claims the legs it is going to dial in the same write that reads them (`claimedAt`). A recent claim (under 60 s) held by another delivery is left alone, and that delivery answers `retry_later`, so Cloud Tasks asks again rather than reporting a transfer it did not make. An older claim is taken over, in case its owner died. The claim narrows the window for ringing a leg twice. It does not remove it: a delivery that dies after Twilio accepted the call but before writing the call id leaves a claim that expires, and the leg is then dialled again. Delivery stays at-least-once; nothing here promises a leg is dialled exactly once.
 
 ## Alternatives considered

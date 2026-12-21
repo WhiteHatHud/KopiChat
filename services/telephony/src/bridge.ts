@@ -181,6 +181,8 @@ export async function initiateEmergencyBridge(deps: CallDeps, ids: CallIds): Pro
   // The claim is taken in the same write that reads the legs, so two deliveries cannot both take a leg.
   const nowMs = deps.now().getTime();
   const claimedAt = deps.now().toISOString();
+  // Names this delivery's dials. Callbacks and writes that carry another id belong to another attempt.
+  const attemptId = deps.newToken();
   const mine = new Set<string>();
   let heldByOther = false;
   await deps.store.updateCall(ids.residentId, ids.callId, (c) => {
@@ -197,7 +199,7 @@ export async function initiateEmergencyBridge(deps: CallDeps, ids: CallIds): Pro
         continue;
       }
       mine.add(t.to);
-      const claimed: EmergencyLeg = { recipient: t.recipient, to: t.to, claimedAt };
+      const claimed: EmergencyLeg = { recipient: t.recipient, to: t.to, claimedAt, attemptId };
       const at = legs.findIndex((l) => l.to === t.to);
       if (at >= 0) legs[at] = claimed;
       else legs.push(claimed);
@@ -217,7 +219,7 @@ export async function initiateEmergencyBridge(deps: CallDeps, ids: CallIds): Pro
             to: t.to,
             from: deps.config.twilio.voiceFrom,
             twiml: renderEmergencyBridgeTwiml(deps, resident, ids),
-            statusCallbackUrl: `${deps.config.publicBaseUrl}${LEG_STATUS_PATH}?${query(ids)}&leg=${t.recipient}`,
+            statusCallbackUrl: `${deps.config.publicBaseUrl}${LEG_STATUS_PATH}?${query(ids)}&leg=${t.recipient}&attempt=${encodeURIComponent(attemptId)}`,
             ringTimeoutSec: ALERT_RING_TIMEOUT_SEC,
             maxCallSec: deps.config.maxCallSec,
           });
@@ -230,20 +232,32 @@ export async function initiateEmergencyBridge(deps: CallDeps, ids: CallIds): Pro
       }),
   );
   const at = deps.now().toISOString();
+  let stale = false;
   const updated = await deps.store.updateCall(ids.residentId, ids.callId, (c) => {
+    stale = false;
     // Merged into the claimed leg, because a status callback can have reached it before this write.
+    // Only a leg this attempt still owns is touched: if its claim expired and another delivery took
+    // the leg over, what this attempt dialled is left out rather than written over the newer claim.
     const legs = (c.emergency!.legs ?? []).map((l) => {
       const r = results.find((x) => x.to === l.to);
       if (!r) return l;
+      if (l.attemptId !== attemptId) {
+        stale = true;
+        return l;
+      }
       const { claimedAt: _claimed, ...rest } = l;
+      // The same attempt can have bound the id from a callback already; it is the same call.
+      if (rest.providerCallId && r.providerCallId && rest.providerCallId !== r.providerCallId) {
+        stale = true;
+        return l;
+      }
       return r.providerCallId ? advanceLeg({ ...rest, ...r }, 'accepted', at) : { ...rest, ...r };
     });
-    for (const r of results) if (!legs.some((l) => l.to === r.to)) legs.push(r.providerCallId ? advanceLeg(r, 'accepted', at) : r);
-    const nobodyRung = !retry && !legs.some((l) => l.providerCallId);
+    const nobodyRung = !retry && !stale && !legs.some((l) => l.providerCallId);
     return { ...c, emergency: { ...c.emergency!, legs, ...(nobodyRung ? { nobodyRung } : {}) } };
   });
   const legs = updated.emergency!.legs!;
-  return retry ? { outcome: 'retry_later', legs } : { outcome: 'placed', legs };
+  return retry || stale ? { outcome: 'retry_later', legs } : { outcome: 'placed', legs };
 }
 
 const LEG_RANK: Record<EmergencyLegOutcome, number> = { accepted: 0, ringing: 1, answered: 2, completed: 3, no_answer: 3, busy: 3, failed: 3, canceled: 3 };
@@ -301,6 +315,7 @@ export async function recordLegStatus(
   deps: CallDeps,
   ids: CallIds,
   recipient: string | undefined,
+  attempt: string | undefined,
   params: Record<string, string>,
 ): Promise<LegStatusResult> {
   const outcome = legOutcomeFromTwilio(params.CallStatus);
@@ -314,7 +329,9 @@ export async function recordLegStatus(
     const i = legs?.findIndex((l) => l.recipient === recipient) ?? -1;
     if (!legs || i < 0) return null;
     const leg = legs[i]!;
-    // A callback for some other call must not touch this leg.
+    // Only the attempt that owns the leg may record on it, and only for its own call. A leg written
+    // before attempts existed has no id, and then only a callback with none and its own call id counts.
+    if (leg.attemptId ? attempt !== leg.attemptId : attempt || leg.providerCallId !== sid) return null;
     if (leg.providerCallId && leg.providerCallId !== sid) return null;
     const next = advanceLeg(leg.providerCallId ? leg : { ...leg, providerCallId: sid }, outcome, at, params.ErrorCode);
     result = next === leg ? 'unchanged' : 'updated';
@@ -329,16 +346,19 @@ export async function recordLegStatus(
  * alert call, so the press can be recorded against its leg.
  */
 export async function handleEmergencyKeypress(deps: CallDeps, ids: CallIds, digits: string | undefined, alertCallSid?: string): Promise<string> {
-  const [resident, call] = await Promise.all([deps.store.getResident(ids.residentId), deps.store.getCall(ids.residentId, ids.callId)]);
+  const [resident, first] = await Promise.all([deps.store.getResident(ids.residentId), deps.store.getCall(ids.residentId, ids.callId)]);
   const name = resident?.name ?? 'the resident';
   if (digits !== '1') {
     return `<Response>${renderSay(deps, `Please call ${name} or 995 for an SCDF ambulance as soon as possible. Goodbye.`)}<Hangup/></Response>`;
   }
   // Bounded, so a slow or contended write cannot hold up connecting the person who answered.
-  if (call && alertCallSid) await withinMs(ACK_WRITE_MAX_MS, acknowledgeLeg(deps, ids, alertCallSid));
+  if (first && alertCallSid) await withinMs(ACK_WRITE_MAX_MS, acknowledgeLeg(deps, ids, alertCallSid));
+  // Decided on the call as it is now, not as it was before the wait.
+  const call = await deps.store.getCall(ids.residentId, ids.callId);
   // The status callback for a call that is already in the stream can still be on its way, so
-  // `scheduled` does not mean the call is over. A final status or an end time does.
-  if (!call || !(call.status === 'scheduled' || call.status === 'in_progress') || call.endedAt) {
+  // `scheduled` is accepted, but only for an emergency call that has its own Twilio id and has not ended.
+  const open = call && !call.endedAt && (call.status === 'in_progress' || (call.status === 'scheduled' && !!call.emergency && !!call.providerCallId));
+  if (!open) {
     return `<Response>${renderSay(deps, `${name}'s call has already ended. Please call ${name} directly or call 995 for an SCDF ambulance. Goodbye.`)}<Hangup/></Response>`;
   }
   return (

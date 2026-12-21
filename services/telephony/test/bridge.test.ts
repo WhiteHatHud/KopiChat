@@ -206,16 +206,16 @@ describe('initiateEmergencyBridge', () => {
     expect(telephony.calls.map((c) => c.to)).toEqual(['+6591230002', '+6561230000']);
     const alert = telephony.calls[0]!;
     expect(alert).toMatchObject({ from: '+6531580000', ringTimeoutSec: 45 });
-    expect(alert.statusCallbackUrl).toBe(`${BASE_URL}/twilio/leg-status?residentId=res-1&callId=2026-10-02-0&leg=family`);
-    expect(telephony.calls[1]!.statusCallbackUrl).toBe(`${BASE_URL}/twilio/leg-status?residentId=res-1&callId=2026-10-02-0&leg=staff`);
+    expect(alert.statusCallbackUrl).toMatch(new RegExp(`^${BASE_URL}/twilio/leg-status\\?residentId=res-1&callId=2026-10-02-0&leg=family&attempt=[\\w%.-]+$`));
+    expect(telephony.calls[1]!.statusCallbackUrl).toContain('&leg=staff&attempt=');
     expect(alert.twiml).toContain(`action="${BASE_URL}/twilio/alert-response?residentId=res-1&amp;callId=2026-10-02-0"`);
     expect(alert.twiml).toContain('KopiChat');
     expect(alert.twiml).toContain('Press 1 to be connected to Tan Mei Ling now.');
     expect(alert.twiml).not.toContain('Auntie Mei');
     expect(alert.twiml).not.toContain('chest');
     expect((await store.getCall('res-1', IDS.callId))!.emergency!.legs).toEqual([
-      { recipient: 'family', to: '+6591230002', providerCallId: expect.stringMatching(/^CA/), outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
-      { recipient: 'staff', to: '+6561230000', providerCallId: expect.stringMatching(/^CA/), outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
+      { recipient: 'family', to: '+6591230002', providerCallId: expect.stringMatching(/^CA/), attemptId: expect.any(String), outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
+      { recipient: 'staff', to: '+6561230000', providerCallId: expect.stringMatching(/^CA/), attemptId: expect.any(String), outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
     ]);
   });
 
