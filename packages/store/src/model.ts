@@ -437,6 +437,8 @@ export interface StoredCase extends Case {
   closedAt?: string;
   /** Follow-up questions AAC staff asked KopiChat to weave into a later call, newest last. */
   followUps?: FollowUp[];
+  /** Keys of the signals already applied (one per call attempt), so a repeated flag is not merged twice. */
+  signalKeys?: string[];
 }
 
 export type CaseEventType =

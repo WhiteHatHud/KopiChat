@@ -31,7 +31,7 @@ export class SilenceEscalationHandler implements SilenceEscalator {
       store,
       input.resident,
       [createSilenceEscalation(input.resident.id, input.kind, input.at)],
-      { now: new Date(input.at), appBaseUrl, newId: input.idempotencyKey ? derivedIds(input.idempotencyKey) : newId },
+      { now: new Date(input.at), appBaseUrl, newId: input.idempotencyKey ? derivedIds(input.idempotencyKey) : newId, ...(input.idempotencyKey ? { signalKey: input.idempotencyKey } : {}) },
     );
     const caseId = changes[0]!.caseId;
     if (notifications) {

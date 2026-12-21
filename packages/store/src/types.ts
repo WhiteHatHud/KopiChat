@@ -49,6 +49,8 @@ export interface Store {
 
   getCase(id: string): Promise<StoredCase | null>;
   putCase(c: StoredCase): Promise<void>;
+  /** Creates the case only if its id is free; false when it already exists (nothing is changed). */
+  createCaseIfAbsent(c: StoredCase): Promise<boolean>;
   listOpenCases(orgId: string): Promise<StoredCase[]>;
   listCasesByResident(residentId: string): Promise<StoredCase[]>;
   /** Atomically reads, transforms and writes a case together with its events. */

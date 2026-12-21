@@ -114,6 +114,12 @@ export class MemoryStore implements Store, AccountStore {
     this.cases.set(c.id, clone(c));
   }
 
+  async createCaseIfAbsent(c: StoredCase): Promise<boolean> {
+    if (this.cases.has(c.id)) return false;
+    this.cases.set(c.id, clone(c));
+    return true;
+  }
+
   async listOpenCases(orgId: string): Promise<StoredCase[]> {
     return [...this.cases.values()].filter((c) => c.orgId === orgId && c.status !== 'closed').map(clone);
   }

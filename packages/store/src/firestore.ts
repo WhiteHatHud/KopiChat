@@ -164,6 +164,16 @@ export class FirestoreStore implements Store, AccountStore {
     await this.casesCol().doc(c.id).set(c);
   }
 
+  async createCaseIfAbsent(c: StoredCase): Promise<boolean> {
+    try {
+      await this.casesCol().doc(c.id).create(c);
+      return true;
+    } catch (err) {
+      if ((err as { code?: number }).code === ALREADY_EXISTS) return false;
+      throw err;
+    }
+  }
+
   async listOpenCases(orgId: string): Promise<StoredCase[]> {
     const snap = await this.casesCol().where('orgId', '==', orgId).where('status', 'in', ['open', 'in_progress']).get();
     return snap.docs.map((d) => d.data() as StoredCase);
