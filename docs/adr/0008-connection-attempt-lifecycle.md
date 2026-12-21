@@ -76,7 +76,7 @@ Twilio call status callbacks are unchanged (terminal states are never overwritte
 - The right to alert is claimed in the finish write that records the ending: if `connection.currentId === attemptId` and the reason is `silent_after_greeting` / `stopped_responding` with `silenceEscalated`, the same write sets `conversation.silenceAlertAttemptId = attemptId`. Only that committed write may call `flag()`; a superseded attempt fails the current check and never reaches it. So a superseded stream never creates a detection, case or outbox entry, and an attempt flags at most once. The claim is exact; the later `flag()` runs after commit, so a crash between the two can lose the alert. That gap already exists.
 - **Backstop.** The analyzer's I4 path (`services/analyzer/src/analysis.ts`, `i4Detection`) creates the escalation when `noResponseEscalated` is set and no `noResponseCaseId` is attached to the call. A claim that was made and never flagged is therefore still picked up by analysis.
 - **Remaining duplicate risk.** If the gateway's `flag()` commits its case and the gateway crashes before attaching `noResponseCaseId`, the analyzer sees no case id and may create a second case with a different id. Neither the claim nor the derived case id can prevent that, because the analyzer does not use them. Follow-up for the owner (analyzer is outside this workstream): have `i4Detection` look for a case derived from the same call and attempt, or have the gateway attach the id in the claiming write.
-- `SilenceEscalationHandler.flag` takes an `idempotencyKey` (`callId:attemptId`). Its `newId` is derived from that key (`hash(key)` plus a counter), so two concurrent flaggers for one attempt `putCase` the same document id rather than two cases. Outbox entries are already idempotent per case, urgency, recipient, channel and address (`hashOutboxKey`), so alerts for the same case are not duplicated.
+- *Superseded by Round 8.* `SilenceEscalationHandler.flag` takes the call and attempt, builds a signal claim from them, and persists the case, the claim and the outbox entries in one store transaction. Earlier text here (an `idempotencyKey` hashed into a case id that two flaggers `putCase`) did not stop the signal from entering two cases, and is removed.
 - The attach step keeps its check, now `currentId === attemptId`.
 - Not fixed here: two different attempts of the same call both being current cannot happen (one current attempt), and the race between a daily-analysis I4 case and a gateway I1 case is untouched.
 
@@ -106,7 +106,7 @@ Twilio call status callbacks are unchanged (terminal states are never overwritte
 - Tests: `services/telephony/test/*`, `services/voice-gateway/test/*`, `packages/core/test/missedCheckIn.test.ts` only if a classification changes (none expected).
 - Docs: ADR 0006 (supersede notes), this ADR, the handoff.
 
-No change to `packages/store/src/types.ts`, `detections.ts`, `memory.ts` or `firestore.ts`. Assumption to confirm: `putCase` is a set by id in both stores (it is: `memory.ts:113`, `firestore.ts:163`).
+Round 8 adds a store method and a claim collection, so this no longer holds: see Round 8 for the files. `putCase` is an unconditional set by id (`packages/store/src/memory.ts:113`, `firestore.ts:163`) and is not what the silence alert relies on any more; it remains for callers without a signal claim.
 
 ## Test plan (reproduction tests first)
 
@@ -132,7 +132,7 @@ Admission and lifecycle:
 
 ## Deviations from the first design, made while implementing
 
-- The no-response case id is `silence-<hash of callId:attemptId>` (plus a counter), so an existing test that expected an injected id now matches the pattern.
+- The no-response case id is `silence-<claim id>` where the claim id is the full SHA-256 of the scoped key (Round 8; the earlier `silence-<hash of callId:attemptId>` plus a counter is replaced).
 - A call from before attempts that reconnects has no `connection`; its first reservation counts from its admitted `streams`, then it carries attempt ids.
 - A repeated after-stream request for the attempt that was already replaced returns the successor's `<Connect>` (the same answer as the first request) rather than a hang-up. A request for an attempt older than that hangs up and writes nothing.
 - The gateway still refuses a start when `streams` has reached `MAX_STREAMS_PER_CALL`, in addition to the attempt check.
@@ -145,7 +145,129 @@ Admission and lifecycle:
 - **Deadline and deferral (S3).** A monotonic deadline from handler entry (default 8 s) bounds the first read, the resident and breaker reads, the decision write and the enqueue. An unknown state is never answered with a hang-up, because an emergency may have committed meanwhile: the response is `<Pause length="1"/>` then `<Redirect>` to the same signed after-stream URL with `&deferred=N` (N is at most `MAX_DEFERRALS` = 2, so the worst case is about 27 s of silence). The re-entry runs the same decision: an emergency gives the conference, a reservation that committed late is answered as a repeated request (the same connect, no write), and no second reservation is made. A replay can rewrite the failure record and submit the retry task again under the same task name, which Cloud Tasks deduplicates; the failure rewrite carries the same content. An emergency seen by any read, or by the decision transaction's callback, is kept in handler-local state and always returns the conference, even if the commit then stalls or fails. A rejected read or transaction is treated as an unknown state, the same as a timeout, never as a 500. Only after the last deferral does the senior hear "technical problem, goodbye", with no promise, no failure record and no retry. Work still running when a request gave up (a reservation, a failure record, a retry task) can land afterwards; a late retry task is therefore possible after an apology that promised nothing. A reservation that commits late is an attempt nobody connected unless a re-entry finds it. Best-effort.
 - **Breaker staleness.** The breaker and resident are read before the transaction. If the breaker goes down in that window the decision can reserve one more connection into a gateway that has just failed; the next after-stream request sees it. Accepted. Emergency precedence is unaffected: it is checked in the transaction.
 - **Placement (S4).** With streaming enabled, initial placement is gated on a successful reservation (refused: `skipped/already_handled`, lease released, no `<Connect>`). A refused staff call is marked failed (`not_connectable`) and its line hold released through `releaseSeniorLine`, so it does not wait for the hold to expire. The staff-request slot kept in `services/api` (`lastStaffCall`, cooldown) is untouched; that is for Workstream C or the owner. Test-message mode has no stream and reserves nothing.
-- **S2 (owner-approved store additions).** `Store.createCaseIfAbsent`, an optional `signalKey` in `RecordDetectionsOptions` (`persistImpactSignals`) and an optional `StoredCase.signalKeys`. With a key, a new case is created if absent and a signal already applied under the same key is not merged again; callers without a key are unchanged. The key is looked for in every case of the resident, closed ones included, so a replay after the case closed applies nothing. If the chosen case is closed before the transaction reads it, the signal goes to a new case that carries the key and the closed case is left alone. The silence alert passes `residentId|callId|attemptId` (full SHA-256 for the case id). A crash between the claim and the flag still leaves the documented backstop.
+- **S2 (superseded by Round 8).** Round 6 added `Store.createCaseIfAbsent`, `RecordDetectionsOptions.signalKey` and `StoredCase.signalKeys`, and round 7 added a `persistKeyed` loop. Review found that per-case keys cannot make a signal land in one case (a replayed later key, an unkeyed caller opening a case between listing and creation). They are replaced by an authoritative claim record, below, and removed.
+
+## Round 8: atomic signal ownership
+
+Status: design, not implemented (2026-12-21). Replaces the per-case `signalKeys` approach of rounds 6 and 7.
+
+### Problem
+
+The silence alert is raised by two writers that can run for the same call: the Voice Gateway (`services/voice-gateway/src/noResponse.ts`) and the analyzer's backstop (`services/analyzer/src/analysis.ts:281-283`, which returns an unkeyed I1 when `noResponseCaseId` is not on the call). Persisting a signal today is several separate store calls: list the resident's cases (`packages/store/src/detections.ts`), then `putCase` or `mutateCase`, then `enqueueOutbox`. Between them another writer can open a case, close one, or process the same signal. Round 7 left two holes: a key that had been merged into a case which then closed was answered with a change for a case that was never saved, and a flagger that listed no open case could create its own case after an unkeyed caller had opened one and a second flagger had merged the key there, so one signal sat in two cases.
+
+### Decision
+
+1. **Existing behaviour is kept.** A relevant signal merges into the resident's open case of the same rule (`mergeSignalsIntoCases`, `packages/core/src/caseWorkflow.ts:36`); otherwise it opens one.
+2. **One authoritative claim per signal.** A server-only collection `signalClaims/{claimId}` maps a signal to the case that owns it. A claim is written in the same transaction as the case it points to, and the outbox entries composed for it. Nothing else decides whether a signal was applied.
+3. **One store method does it all in one transaction**, with no provider calls inside it.
+
+### 1. The claim record
+
+`claimId = sha256(orgId|residentId|source|callId|attemptId)` as hex, fields joined with `|`; none of them can contain `|` (org and resident ids are store ids, `callId` is `YYYY-MM-DD-n` or `...-now-n`, `attemptId` is `[\w.-]{1,128}` per `services/telephony/src/app.ts:168` validation, `source` is a fixed label). Scoped by organization, resident, call and connection attempt, so a retried call (a new `callId`) or a later attempt on the same call is a new, distinct signal that merges normally into the open case, and another organization can never collide. `source` is `silence` for the no-response alert (both writers use it); other sources can use the mechanism later.
+
+- **Legacy call without `attemptId`.** The gateway already falls back to `s<streamNo>` (`services/voice-gateway/src/session.ts:1050`). The analyzer uses the same rule from the call record: `conversation.attemptId`, else `s<conversation.stream>`, else the fixed `legacy`, so a call from before attempts has at most one silence claim per stream, or one per call when no stream was recorded.
+
+Document `signalClaims/{claimId}`:
+
+```
+{ id, orgId, residentId, source, callId, attemptId,
+  caseId,                       // the case that owns the signal
+  change: { type, from, to },   // the transition as first applied: created | updated | escalated
+  outboxIds: string[],          // every entry composed for it, whether or not it already existed
+  createdAt }
+```
+
+No raw key is stored. The id is a hash, so the document name reveals nothing.
+
+**Access.** `firestore.rules:5-9` denies every client read and write to every path (`match /{document=**} { allow read, write: if false; }`), so `signalClaims` is already server-only and no rule change is needed. The Admin SDK used by the Cloud Run services bypasses security rules and is governed by IAM, as for `outbox` and `cases`; that is the only access path. The README schema gets a `signalClaims/{claimId}` row (approved), and `firestore.indexes.json` gets the index in section 2.
+
+### 2. One store method
+
+```ts
+// packages/store/src/types.ts, next to createCaseIfAbsent's slot (which is removed), away from B's methods
+applyKeyedSignal(input: KeyedSignalInput): Promise<KeyedSignalResult>;
+
+interface KeyedSignalInput {
+  claimId: string; orgId: string; residentId: string;
+  source: string; callId: string; attemptId: string;
+  detection: Detection;
+  newCaseId: string;                                // deterministic: `${source}-${claimId}`
+  compose: (change: CaseChange) => OutboxEntry[];   // pure; ids are hashOutboxKey(idempotencyKey)
+  now: string;
+}
+interface KeyedSignalResult {
+  caseId: string; change: CaseChange; replayed: boolean;
+  outbox: OutboxEntry[];   // the claim's entries in their stored state right now
+}
+```
+
+Inside one transaction (`db.runTransaction`, as `mutateCase` does at `packages/store/src/firestore.ts:188`), reads first, then writes:
+
+1. `tx.get(signalClaims/claimId)`. Present: go to Replay (section 3), write nothing.
+2. Absent: read the resident's open cases of the rule with a bounded transactional query: `cases where residentId == R and rule == X and status in ['open','in_progress'] limit 1`. This reads only open cases, never history. It is a new query shape; `firestore.indexes.json:3-9` has only `(orgId, status)` for `cases`. Equality filters can be served by index merging, but a composite `(residentId ASC, rule ASC, status ASC)` is added so the query does not depend on that, and so it fails loudly in review rather than in production. The emulator does not enforce indexes.
+3. Compose: if a case was found, `mergeSignalsIntoCases([found], [d], () => newCaseId)`; the merged case keeps its own id (the transaction read it as open, so it cannot create another). If none, the same function opens a new case with `newCaseId`. `compose(change)` then yields the outbox entries (`composeCaseAlerts`, `buildMinimalNokEmergencyAlert`, consent and `skipChannels` all live in the closure `persistImpactSignals` passes in; they are pure).
+4. Read the composed outbox documents (`tx.getAll`) so entries that already exist are left alone, and read `cases/newCaseId` when creating, so a collision is an error and not an overwrite.
+5. Write together: the case (set when merged, create when new), the claim (`tx.create`, so a second writer for the same claim fails the whole transaction), and each outbox entry that does not exist (`tx.create`). `outboxIds` records all composed ids.
+
+The callback has no side effects and may be run again: it builds everything from its inputs and the documents it just read, and keeps nothing between runs.
+
+**A case that closes under the transaction.** The case was read inside the transaction, so a concurrent close is a data contention on that document and Firestore retries the callback, which then finds no open case and opens a new one (or finds the claim, if a competing writer got there first). There is no special case in the code. The transaction's reads are the claim, the query and the case documents; a write that lands on any of them delays or retries it (`docs.cloud.google.com/firestore/native/docs/transaction-data-contention`: locks are on the documents read; client libraries retry on contention). **Assumed, not verified:** that a new document appearing in the *query range* is also detected. The design does not depend on it, see section 5.
+
+`MemoryStore` implements the method with no `await` between its reads and writes, so it is atomic for the same reason `mutateCase` is (`packages/store/src/memory.ts:125`). Both stores run identical rules; the contract test below runs against MemoryStore, and a Firestore emulator version is gated.
+
+### 3. Replay
+
+If the claim exists the transaction writes nothing and returns `caseId`, the stored `change` (its type, `from` and `to`, with the caller's detection attached) and the claim's `outboxIds` read in their current stored state (some may already be `sent`, `failed`, `held`). It does not recompose: composing again would give a different transition for a signal that was first applied as `created` but is now merged into a different state, and it would change the alert dedup keys (`buildAlertDedupKey`, `packages/core/src/alertPlanner.ts:45`). Replay therefore keeps the original transition and the original `idempotencyKey`s, because it returns the stored entries untouched. This also removes round 7's confusion between a case's first key and its creation key.
+
+`persistImpactSignals` returns `outbox` as the entries still `pending`, and the caller enqueues them with `enqueueAlertDispatches` (`packages/cloud/src/notify.ts:17`). The Cloud Tasks name is `outbox-<id>-a<attempt>` (`notify.ts:10-11`), so enqueuing the same entry again is deduplicated, not an error.
+
+**Recovery after a failed enqueue.** The entries are already committed, and they reference a case that exists, because the case and the entries commit together. A failed enqueue leaves them `pending`. Two things pick them up: a replay of the signal (the analyzer backstop runs for the call, or the gateway is retried) and the notifier's sweep, which exists today: `requeueStaleOutboxEntries` (`services/notifier/src/worker.ts:173`), served at `POST /tasks/sweep` (`services/notifier/src/app.ts:47`), scheduled every minute by `infra/deploy-notifier.sh:92`, re-queueing `listPendingOutbox` entries untouched for `sweepAgeSec` (120 s, `services/notifier/src/config.ts:104`). The sweep is read-only to this design and is not changed.
+
+### 4. The analyzer backstop uses the same claim
+
+In `services/analyzer/src/worker.ts` (around line 280) the detections go to `persistImpactSignals` together. An I1 detection with `noResponse` set (the silence escalation) is persisted separately with a claim built from `call.id`, `conversation.attemptId` (or the legacy rule above) and `source: 'silence'`; every other detection, including the other rules' signals, keeps its current unkeyed path. `analysis.ts:281-283` is unchanged: it still returns the escalation only when the gateway recorded no case. If the gateway is slow rather than absent, both writers now go through the same claim, so concurrent processing yields one case and one set of outbox entries.
+
+Analyzer files to touch: `services/analyzer/src/worker.ts`, and its tests (`services/analyzer/test/worker.test.ts`). `analysis.ts` only if the claim parts need exposing; the worker already has `call`.
+
+### 5. Callers without a claim
+
+`services/voice-gateway/src/emergency.ts:98` (the live emergency) and the analyzer's other rules keep `listCasesByResident` followed by `putCase` or `mutateCase`. The remaining interleaving: such a caller lists no open case of a rule, a keyed transaction commits a new case of that rule, then the unkeyed caller creates its own, so two open cases of one rule exist. That race is the one that already exists between any two unkeyed writers today; the claim does not make it worse. It matters here only if the signal could be in both, and it cannot: the signal's only record is the claim, which names one case. Two flaggers for the same claim cannot both commit, because the claim is created with `tx.create` in the same transaction as the case, so the loser fails, is retried, and replays. This is the interleaving Sol found, and it ends with one case, the one the first transaction wrote, plus the unkeyed caller's own. Two open cases of one rule are tolerated by staff queues today; closing the unkeyed race (routing those callers through the same transactional resolve without a claim) is possible later and is not part of this round.
+
+### 6. Interfaces and removals
+
+- `Store.applyKeyedSignal` (above), implemented in `memory.ts` and `firestore.ts`.
+- `model.ts`: `SignalClaim` type. **Removed:** `StoredCase.signalKeys`, `Store.createCaseIfAbsent` and its two implementations, `RecordDetectionsOptions.signalKey`, and the `persistKeyed` loop; nothing else uses them (grep before removal) and none was deployed.
+- `persistImpactSignals(store, resident, detections, opts)`: `opts.signalClaim?: { source; callId; attemptId }`, valid only with exactly one detection (throws otherwise). With it, the method builds `claimId` from `resident.orgId`, `resident.id` and the parts, calls `applyKeyedSignal` with `compose` closing over `resident`, `skipChannels` and `appBaseUrl`, and returns `{ changes: [change], outbox: pendingEntries, replayed }`. Without it nothing changes. `RecordDetectionsResult` gains `replayed: boolean` (false for unkeyed).
+- `SilenceEscalationInput`: `idempotencyKey` is replaced by `claim: { callId; attemptId }`. `flag` calls `persistImpactSignals` with the claim, then `enqueueAlertDispatches` on the returned pending entries. The `listOutboxByCase` fallback is no longer needed. `noResponse.ts`'s `derivedIds` is removed. `session.ts` passes `{ callId, attemptId: this.attemptId ?? 's'+streamNo }`.
+- A helper `buildSignalClaimId(parts)` is exported from `packages/store` and used by the persist function, so the gateway and the analyzer cannot disagree about it.
+
+### 7. After-stream diagnostics
+
+`within` (`services/telephony/src/bridge.ts`) returns one sentinel for a timeout and a rejection, so the cause is lost. It will return distinct outcomes and `handlePostStreamTwiml` will report a diagnostic, `{ reason: 'timeout' | 'store_error', step, error? }`, through a new optional `CallDeps.onDiagnostic`, wired in `services/telephony/src/app.ts` to the request logger (warn, with the call ids and the step; `error` message only). The TwiML the caller gets is unchanged: both still defer, then give the no-promise apology. A permanent store failure is visible in logs as `store_error`, not hidden among timeouts.
+
+### 8. Test plan (failing first, public interfaces, MemoryStore)
+
+All run on `MemoryStore` through `persistImpactSignals`, `SilenceEscalationHandler.flag`, `Store.applyKeyedSignal` and the route/handler entry points. None needs network.
+
+1. `replays a processed signal without writing`; `replays a signal merged later (k2) after its case closed and returns the stored case, never a new id`; `keeps the original transition and outbox ids on replay`.
+2. `gateway and analyzer processing the same silence concurrently yield one case and one set of outbox entries` (analyzer first, gateway first, and truly concurrent).
+3. `a signal never enters two cases`: Sol's interleaving (flagger A paused after its first look, an unkeyed caller opens an I1 case, flagger B merges there, A resumes) ends with the claim naming one case and the signal in exactly one case's detections; `two claims are independent`.
+4. `a failure before notification creation writes nothing`: `compose` throws once, then the store has no case, claim or outbox entry; the retry succeeds and the outbox ids are the same.
+5. `committed outbox, failed enqueue, replay re-enqueues`: `flag` with a queue that fails; entries are `pending` and the case exists; replay enqueues them; entry count is unchanged; a second replay creates no duplicate task name.
+6. `distinct valid signals merge into an existing open case`: two attempts and an unkeyed open case; one case, several detections, two claims.
+7. `a superseded attempt's signal`: it is not applied. Its finish writes nothing and raises no alert (`services/voice-gateway/src/session.ts` `supersededOn`, the existing round-4 tests); a signal that nevertheless reaches `flag` under the stale attempt's id is a different claim (the attempt id is in the key) and merges normally, which is the behaviour ADR 0008 already defines.
+8. `after-stream diagnostics`: a stalled read reports `timeout`, a rejected one reports `store_error`, the TwiML is unchanged.
+9. Existing keyed-and-unkeyed behaviour tests still pass unchanged.
+
+**Firestore-emulator-gated** (skipped unless `FIRESTORE_EMULATOR_HOST` is set; not run by me): `applyKeyedSignal` concurrent same-claim writers; a case closing under the transaction; the new query is served without a missing-index error is checked by the emulator's lack of enforcement, so the index itself is reviewed by hand. The repo has no emulator suite today (`services/api/test/store.contract.test.ts` runs on `MemoryStore`), so these ship as a gated file.
+
+### 9. Files, risks, guarantees
+
+Files: `packages/store/src/{types,model,memory,firestore,detections,index}.ts`; `packages/store/test/*`; `services/voice-gateway/src/{noResponse,session}.ts` and tests; `services/analyzer/src/worker.ts` and tests; `services/telephony/src/{bridge,app,calls}.ts` and tests; `firestore.indexes.json`; `README.md` (schema row and index list); this ADR and the handoff. `firestore.rules` needs no change.
+
+Risks: the query index must be deployed before the Firestore build is (`firebase deploy` is the owner's step); a Firestore transaction aborts after its retries under heavy contention, which surfaces as an error to the caller with nothing written; the new transaction reads and writes up to about a dozen documents, well under the limits; the phantom-read assumption in section 2 is unverified and not relied on.
+
+Guarantees: alerts stay **at-least-once and best-effort**. A signal is applied to one case at most once per claim; a notification entry exists at most once per `hashOutboxKey`. Sending an entry can still repeat (Cloud Tasks and provider retries) and the enqueue can fail and be recovered late. Nothing here claims exactly-once delivery or dialling.
 
 ## Alternatives considered
 
@@ -158,4 +280,4 @@ Admission and lifecycle:
 
 - One more field set per `<Connect>` and a write before each render; negligible.
 - A failed connection costs one of three attempts, so a call with a bad gateway URL now ends in the apology and retry instead of looping. A daily retry still gets its own call and its own three attempts.
-- The silence alert still runs after the ending write, so it stays at-least-once only in the crash direction (it can be lost, not duplicated); the next analysis sweep covers a lost one as before.
+- The silence alert still runs after the ending write. Under Round 8 the alert itself is applied once per claim, so a crash between the ending write and the flag loses the alert (the analyzer backstop applies it under the same claim) but cannot duplicate it.

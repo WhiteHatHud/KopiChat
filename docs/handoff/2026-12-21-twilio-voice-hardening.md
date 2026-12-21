@@ -84,6 +84,9 @@ See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `pac
 - Emergency observed anywhere (read or transaction callback) is kept in handler state and wins over a stalled or failed commit; rejected reads/transactions defer instead of 500. Route tests in `services/telephony/test/app.test.ts`.
 - S2 keyed persistence: key checked across all the resident's cases (closed too); a case closed under the transaction gets a new keyed case; the change always names an existing case.
 
+## Round 8 (design only)
+- ADR 0008, section "Round 8: atomic signal ownership": a `signalClaims/{sha256(orgId|residentId|source|callId|attemptId)}` collection plus one `Store.applyKeyedSignal` transaction (claim, case, outbox together; replay returns the stored case and entries). Replaces `signalKeys`, `persistKeyed` and `createCaseIfAbsent`. Awaiting Opus review before implementation. No code changed.
+
 ## Known limitations and deferred
 - A transfer task that dies after Twilio accepted a call and before the call id is written can still ring that leg twice. Delivery stays at-least-once. `placeCall` timeout reconciliation remains deferred.
 - Status callbacks are best effort. A lost callback leaves a leg at its last outcome.
