@@ -1,6 +1,7 @@
 import { SEND_NOTIFICATION_PATH, type TaskCallerVerifier } from '@kopichat/cloud';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { dispatchOutboxEntry, extractOutboxTaskId, requeueStaleOutboxEntries, type WorkerDeps } from './worker.js';
+import { applyAuthFailedOutboxRecovery, reviewAuthFailedOutboxRecovery } from './recovery.js';
 
 export interface NotifierAppDeps extends WorkerDeps {
   verifier: TaskCallerVerifier;
@@ -51,6 +52,17 @@ export function createNotifierServer(deps: NotifierAppDeps): FastifyInstance {
     if (result.errors.length) req.log.error(result, 'sweep could not queue some notifications');
     else if (result.queued) req.log.warn(result, 'sweep re-queued notifications');
     return reply.status(result.errors.length ? 500 : 200).send(result);
+  });
+
+  app.get('/tasks/auth-recovery/review', async () => reviewAuthFailedOutboxRecovery(deps, deps.config.authRecoveryMaxAgeMin));
+  app.post('/tasks/auth-recovery/apply', async (req, reply) => {
+    const body = req.body as { confirmedIds?: unknown; emergencyConfirmedIds?: unknown; staleOverrideIds?: unknown } | undefined;
+    if (!Array.isArray(body?.confirmedIds) || body.confirmedIds.some((id) => typeof id !== 'string')) return reply.status(400).send({ error: 'confirmedIds must be an array of ids' });
+    const strings = (x: unknown) => Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [];
+    return applyAuthFailedOutboxRecovery(deps, body.confirmedIds as string[], {
+      maxAgeMinutes: deps.config.authRecoveryMaxAgeMin,
+      emergencyConfirmedIds: strings(body.emergencyConfirmedIds), staleOverrideIds: strings(body.staleOverrideIds),
+    });
   });
 
   return app;

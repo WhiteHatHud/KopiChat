@@ -63,6 +63,7 @@ export interface Store {
   updateOutbox(id: string, fn: (e: OutboxEntry) => OutboxEntry | null): Promise<OutboxEntry>;
   /** Pending entries in no particular order. */
   listPendingOutbox(limit: number): Promise<OutboxEntry[]>;
+  listFailedOutbox(limit: number): Promise<OutboxEntry[]>;
   /** One organization's entries held for a person's decision, in no particular order. */
   listOutboxAwaitingApproval(orgId: string, limit: number): Promise<OutboxEntry[]>;
 
