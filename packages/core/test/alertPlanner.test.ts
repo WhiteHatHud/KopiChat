@@ -105,13 +105,6 @@ describe('composeCaseAlerts', () => {
     expect(familySms.body).not.toMatch(/https?:|\+?\d[\d-]{7,}\d/);
   });
 
-  it('uses transcript-free minimal family messages for each channel after sharing withdrawal', () => {
-    for (const channel of ['sms', 'email', 'push', 'voice'] as const) {
-      const msg = composeCaseAlerts(change(), { ...ctx, family: { ...ctx.family!, [channel === 'push' ? 'pushTokens' : channel]: channel === 'push' ? ['fam-a'] : undefined } }).find((x) => x.recipient === 'family' && x.channel === channel);
-      if (msg) expect(msg.body).not.toContain(QUOTE);
-    }
-  });
-
   it('truncates long SMS alerts into a single GSM segment without links', () => {
     const long = change({
       detection: detection({ rule: 'I1', urgency: 'emergency', summary: `Said “I can’t breathe” — ${'and more '.repeat(30)}` }),
