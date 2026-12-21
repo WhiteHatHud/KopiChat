@@ -253,7 +253,7 @@ export function createTelephonyServer(deps: TelephonyAppDeps): FastifyInstance {
               { ...ids, ...d },
               d.reason === 'queue_error'
                 ? 'after-stream could not queue the retry'
-                : d.step === 'retry_prepare'
+                : d.step === 'retry_prepare' && d.reason !== 'timeout'
                   ? 'after-stream could not read the resident for the retry'
                   : d.reason === 'timeout'
                     ? 'after-stream did not finish in time'
