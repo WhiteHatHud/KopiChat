@@ -309,6 +309,7 @@ export async function recordLegStatus(
   const at = deps.now().toISOString();
   let result: LegStatusResult = 'unknown_leg';
   await deps.store.updateCall(ids.residentId, ids.callId, (c: CallRecord) => {
+    result = 'unknown_leg';
     const legs = c.emergency?.legs;
     const i = legs?.findIndex((l) => l.recipient === recipient) ?? -1;
     if (!legs || i < 0) return null;
@@ -333,7 +334,8 @@ export async function handleEmergencyKeypress(deps: CallDeps, ids: CallIds, digi
   if (digits !== '1') {
     return `<Response>${renderSay(deps, `Please call ${name} or 995 for an SCDF ambulance as soon as possible. Goodbye.`)}<Hangup/></Response>`;
   }
-  if (call && alertCallSid) await acknowledgeLeg(deps, ids, alertCallSid);
+  // Bounded, so a slow or contended write cannot hold up connecting the person who answered.
+  if (call && alertCallSid) await withinMs(ACK_WRITE_MAX_MS, acknowledgeLeg(deps, ids, alertCallSid));
   // The status callback for a call that is already in the stream can still be on its way, so
   // `scheduled` does not mean the call is over. A final status or an end time does.
   if (!call || !(call.status === 'scheduled' || call.status === 'in_progress') || call.endedAt) {
@@ -344,6 +346,15 @@ export async function handleEmergencyKeypress(deps: CallDeps, ids: CallIds, digi
     '<Dial><Conference startConferenceOnEnter="true" endConferenceOnExit="false" beep="false">' +
     `${escapeTwimlText(buildEmergencyRoomName(ids))}</Conference></Dial></Response>`
   );
+}
+
+const ACK_WRITE_MAX_MS = 1000;
+
+/** Waits for `work` for at most `ms`; it keeps running after that, and its outcome is ignored. */
+async function withinMs(ms: number, work: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
 }
 
 /** Records that a person pressed 1 on this alert call. A failure here must not stop them being connected. */

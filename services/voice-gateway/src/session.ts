@@ -328,6 +328,8 @@ export class VoiceCallSession {
     // one step: of two simultaneous starts for the last slot only one gets it.
     let admitted = false;
     const updated = await this.deps.store.updateCall(residentId, callId, (c) => {
+      // A transaction may run this more than once; only the run that wrote counts.
+      admitted = false;
       if (!LIVE_CALL_STATUSES.has(c.status) || (c.streams ?? 0) >= MAX_STREAMS_PER_CALL) return null;
       admitted = true;
       return {

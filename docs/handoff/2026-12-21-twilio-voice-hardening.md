@@ -36,7 +36,8 @@ Twilio documents that Media Streams handshakes carry `X-Twilio-Signature`. It do
 See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `packages/core/src/missedCheckIn.ts`, `services/voice-gateway/src/session.ts`, `services/telephony/src/bridge.ts`, `services/telephony/src/app.ts`. Everything else is tests and docs.
 
 ## Tests
-- Baseline: 1477 passed, 36 skipped. Final: 1540 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
+- Baseline: 1477 passed, 36 skipped. Final: 1542 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
+- Retry safety: the stream slot and the leg status result reset their flags at the top of the store callback, because a Firestore transaction can run it more than once (`firestore.ts:88`). A test replays the callback on a stale then a fresh snapshot. Pressing 1 waits at most one second for its record to be written, so tracking cannot delay the bridge; a test with a write that never completes pins this.
 - New files: `services/voice-gateway/test/streamEnd.test.ts` (A1, A2, A3, A4), `services/telephony/test/emergencyLegs.test.ts` (A5), `services/telephony/test/voiceContract.test.ts` (A8).
 - Extended: `services/telephony/test/bridge.test.ts` (A4 reconnect and breaker, A6, A7), `packages/core/test/missedCheckIn.test.ts` (A4).
 - Test-first evidence: A1, A2, A4 failed before the change (7 of 18 in `streamEnd.test.ts`, then one in each of the two other files). A6 and A7 failed their reproduction tests (3 failures). A5's tests were written after the implementation; to compensate I checked them against the pre-A5 `bridge.ts` and `app.ts`, where 19 of 21 failed (the other 2 are negative checks that hold either way).

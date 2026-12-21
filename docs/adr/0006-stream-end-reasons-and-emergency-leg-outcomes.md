@@ -71,7 +71,7 @@ Twilio's documentation says Media Streams WebSocket handshakes carry `X-Twilio-S
 - The route verifies Twilio's signature like every other Twilio route. It answers 204 and only records.
 - `EmergencyLeg.outcome` is one of `accepted` (Twilio returned a call id), `ringing`, `answered`, then a final state: `completed` (answered, then ended), `no_answer`, `busy`, `failed` (with `errorCode` when given) or `canceled`. Times are kept as `acceptedAt`, `ringingAt`, `answeredAt`, `endedAt`, `outcomeAt`.
 - Outcomes only move forward. A final state is never overwritten. A late or repeated callback (ringing after answered, say) changes nothing, except that a time not yet known is filled in. A callback that names a different Twilio call id than the leg's is ignored.
-- `acknowledgedAt` is set when the person on the alert call presses 1. It is separate from `answeredAt`, which a voicemail greeting also sets. The press is recorded even if the senior's call has already ended, and a failure to record it never stops them being connected.
+- `acknowledgedAt` is set when the person on the alert call presses 1. It is separate from `answeredAt`, which a voicemail greeting also sets. The press is recorded even if the senior's call has already ended, and a failure to record it never stops them being connected, and the write is given one second at most, so a slow one cannot delay it either.
 - Nothing in `initiateEmergencyBridge` or the hold flow waits on a callback or reads an outcome. A callback that never arrives leaves the leg at its last recorded outcome. Recording is best effort.
 - The hold message the senior hears when nobody could be rung is **not** changed here. It still follows `nobodyRung`, as before. Changing it needs separate approval.
 

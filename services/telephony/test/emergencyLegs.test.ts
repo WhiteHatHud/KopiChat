@@ -220,6 +220,16 @@ describe('acknowledgement is separate from answering', () => {
     expect(writes).toBeGreaterThan(0);
   });
 
+  it('connects promptly even when recording the press never completes', async () => {
+    const ctx = await setup();
+    await initiateEmergencyBridge(ctx.deps, IDS);
+    ctx.store.updateCall = () => new Promise(() => {});
+    const started = Date.now();
+    const xml = await handleEmergencyKeypress(ctx.deps, IDS, '1', FAMILY_SID);
+    expect(xml).toContain('Connecting you to Tan Mei Ling now.');
+    expect(Date.now() - started).toBeLessThan(3000);
+  }, 10_000);
+
   it('passes the alert call id from the signed alert-response route', async () => {
     const ctx = await setup();
     await initiateEmergencyBridge(ctx.deps, IDS);

@@ -76,6 +76,23 @@ describe('A2: the Twilio call binding and the stream cap', () => {
   });
 });
 
+describe('A2: the slot is taken safely when the store retries the write', () => {
+  it('refuses a start whose first attempt saw a free slot but whose retry found it taken', async () => {
+    const ctx = await setup({ call: { streams: 2 } });
+    const real = ctx.store.updateCall.bind(ctx.store);
+    // What a Firestore transaction does under contention: runs the function on a stale read, then again on a fresh one.
+    ctx.store.updateCall = async (residentId, callId, fn) => {
+      const stale = await ctx.store.getCall(residentId, callId);
+      fn(stale!);
+      return real(residentId, callId, (c) => fn({ ...c, streams: 3 }));
+    };
+    await ctx.session.onMessage(startMessage());
+    expect(ctx.socket.closed).toBe(true);
+    expect(ctx.live.sessions).toEqual([]);
+    expect(ctx.session.currentState).toBe('done');
+  });
+});
+
 describe('A4: why a stream ended (ADR 0006)', () => {
   const started = async () => {
     const ctx = await setup();
