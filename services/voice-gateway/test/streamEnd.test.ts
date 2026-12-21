@@ -554,7 +554,9 @@ describe('ADR 0008: the no-response alert', () => {
     expect(await pendingCount(ctx)).toBe(0);
     const line = ctx.logged.find((l) => /failed to flag/.test(String(l.msg)));
     expect(line).toBeDefined();
-    expect(JSON.stringify(line)).not.toMatch(/\+65/);
+    expect(JSON.stringify(line)).not.toMatch(/6591234567|\+65/);
+    expect(line!.obj).toMatchObject({ code: 'ABORTED' });
+    expect(line!.obj).not.toHaveProperty('err');
   });
 
   it('claims a legacy call by its stream, the same id the analyzer derives', async () => {

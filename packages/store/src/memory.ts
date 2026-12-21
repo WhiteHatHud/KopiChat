@@ -1,7 +1,7 @@
 import { createHealthyBreaker, initMonthlyBudget, type GatewayBreaker, type SpendLedger } from '@kopichat/core';
 import { buildMembershipKey, sortMembersByJoinDate, type AuditEntry, type Invitation, type Membership, type Organization } from './accounts.js';
 import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, OutboxStatus, Resident, SignalClaim, StoredCase } from './model.js';
-import { changeFromClaim, chooseOpenCase, OPEN_CASE_CANDIDATES, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
+import { changeFromClaim, chooseOpenCase, compareIds, OPEN_CASE_CANDIDATES, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
 import { compareScanCursor } from './retention.js';
 import { NotFoundError, type AccountStore, type CaseMutation, type ListCallsOptions, type Roster, type Store } from './types.js';
 
@@ -130,7 +130,7 @@ export class MemoryStore implements Store, AccountStore {
     const byStatus = (status: StoredCase['status']) =>
       [...this.cases.values()]
         .filter((c) => c.residentId === i.residentId && c.rule === i.detection.rule && c.status === status)
-        .sort((a, b) => a.id.localeCompare(b.id))
+        .sort((a, b) => compareIds(a.id, b.id))
         .slice(0, OPEN_CASE_CANDIDATES);
     const open = chooseOpenCase(byStatus('open')) ?? chooseOpenCase(byStatus('in_progress'));
     const plan = planKeyedSignal(open ? clone(open) : null, i);

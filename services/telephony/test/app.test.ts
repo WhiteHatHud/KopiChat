@@ -369,10 +369,30 @@ describe('after-stream when the store misbehaves', () => {
       throw Object.assign(new Error('permission denied for +6591234567'), { code: 7 });
     };
     expect((await post(app)).statusCode).toBe(200);
-    expect(seen).toEqual([{ reason: 'store_error', step: 'first_read', code: '7' }]);
+    expect(seen).toEqual([{ reason: 'store_error', step: 'first_read', code: 'PERMISSION_DENIED' }]);
     const logged = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => /after-stream could not/.test(String(l.msg)));
-    expect(logged).toMatchObject({ residentId: 'res-1', callId: '2026-10-02-0', reason: 'store_error', step: 'first_read', code: '7' });
+    expect(logged).toMatchObject({ residentId: 'res-1', callId: '2026-10-02-0', reason: 'store_error', step: 'first_read', code: 'PERMISSION_DENIED' });
     expect(lines.join('')).not.toMatch(/6591234567|\+65/);
+  });
+
+  it('says a failed retry enqueue is a queue failure, not a failure to read or write the call', async () => {
+    const ctx = await fresh();
+    ctx.deps.afterStreamDeadlineMs = 1000;
+    await ctx.store.updateCall('res-1', '2026-10-02-0', (c) => ({
+      ...c,
+      streams: 3,
+      connection: { attempts: 3, currentId: 'att-3', admittedId: 'att-3', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'gateway_error', at: NOW.toISOString(), stream: 3, attemptId: 'att-3' },
+    }));
+    ctx.queue.enqueue = () => Promise.reject(Object.assign(new Error('refused +6591234567'), { code: 14 }));
+    const lines: string[] = [];
+    const app = createTelephonyServer({ ...ctx.deps, verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN, logger: { level: 'warn', stream: { write: (l: string) => void lines.push(l) } } as never });
+    const res = await post(app, '/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-3');
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('technical problem');
+    const logged = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.step === 'retry_enqueue');
+    expect(logged).toMatchObject({ reason: 'queue_error', code: 'UNAVAILABLE', msg: 'after-stream could not queue the retry' });
+    expect(lines.join('')).not.toMatch(/6591234567/);
   });
 
   it('defers when the resident read rejects, and when the transaction rejects', async () => {

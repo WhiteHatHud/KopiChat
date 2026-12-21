@@ -239,4 +239,14 @@ describe('which open case a claim joins', () => {
     const r = await persistImpactSignals(store, resident, [silence()], opts('att-1'));
     expect(r.changes[0]!.caseId).toBe('case-1');
   });
+
+  it('orders candidates by document id bytes, as Firestore does, so upper-case ids come before lower-case ones', async () => {
+    const store = new MemoryStore();
+    const first = (id: string) => ({ A: '2026-10-01', B: '2026-10-01', C: '2026-10-01', D: '2026-10-01', E: '2025-01-01', a: '2020-01-01' }[id]! + 'T00:00:00.000Z');
+    for (const id of ['a', 'E', 'D', 'C', 'B', 'A']) await store.putCase(mk(id, first(id)));
+    // Byte order: A B C D E a. The first five are A to E, and the oldest of those is E. A locale order
+    // (a A B C D E) would consider a to D and pick `a`.
+    const r = await persistImpactSignals(store, resident, [silence()], opts('att-1'));
+    expect(r.changes[0]!.caseId).toBe('E');
+  });
 });

@@ -251,7 +251,11 @@ export function createTelephonyServer(deps: TelephonyAppDeps): FastifyInstance {
           onDiagnostic: (d) => {
             req.log.warn(
               { ...ids, ...d },
-              "after-stream could not read or write the call",
+              d.reason === 'queue_error'
+                ? 'after-stream could not queue the retry'
+                : d.reason === 'timeout'
+                  ? 'after-stream did not finish in time'
+                  : 'after-stream could not read or write the call',
             );
             deps.onDiagnostic?.(d);
           },

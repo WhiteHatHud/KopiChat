@@ -9,7 +9,7 @@ import {
   type EmergencyLegOutcome,
   type Resident,
 } from '@kopichat/store';
-import { enqueueCheckInRetry, type CallDeps } from './calls.js';
+import { enqueuePreparedRetry, prepareCheckInRetry, type CallDeps } from './calls.js';
 import { errorCode } from './errorCode.js';
 import { escapeTwimlText, renderMediaStreamTwiml, TelephonyError } from './twilio.js';
 
@@ -368,22 +368,23 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
       });
     case 'apology': {
       // Authorised by the write that recorded the failure, and only for the call that write was about.
-      const queued =
-        d.retry &&
-        latest.attempt !== undefined &&
-        !!latest.localDate &&
-        (await bounded(
-          'retry_enqueue',
+      // Reading the resident for the retry is a store step; only the queue call is a queue step.
+      let queued = false;
+      if (d.retry && latest.attempt !== undefined && !!latest.localDate) {
+        const retry = await bounded(
+          'retry_prepare',
           Math.max(1, left()),
-          enqueueCheckInRetry(deps, {
+          prepareCheckInRetry(deps, {
             residentId: ids.residentId,
             localDate: latest.localDate,
             attempt: latest.attempt,
             ...(latest.consentRevision ? { consentRevision: latest.consentRevision } : {}),
           }),
-          // The step reads the resident and enqueues; a failure in it is reported as a queue error.
-          'queue_error',
-        )) === true;
+        );
+        if (retry !== TIMED_OUT && retry) {
+          queued = (await bounded('retry_enqueue', Math.max(1, left()), enqueuePreparedRetry(deps, retry).then(() => true as const), 'queue_error')) === true;
+        }
+      }
       const text = d.down
         ? "I'm sorry, our system isn't working at the moment, so we can't talk today. Your care team can see that we could not reach you. Goodbye."
         : queued

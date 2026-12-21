@@ -624,10 +624,12 @@ describe('diagnostics: a failed store call is told apart from a slow one', () =>
     expect(seen).toEqual([]);
   });
 
-  it('reports the numeric or string code of a failure, and never its message, even when the message holds a phone number', async () => {
+  it('reports a code from the fixed list, and never the message, even when the message holds a phone number', async () => {
     for (const [thrown, code] of [
-      [Object.assign(new Error('could not read +6591234567'), { code: 14 }), '14'],
+      [Object.assign(new Error('could not read +6591234567'), { code: 14 }), 'UNAVAILABLE'],
       [Object.assign(new Error('could not read +6591234567'), { code: 'UNAVAILABLE' }), 'UNAVAILABLE'],
+      [Object.assign(new Error('could not read +6591234567'), { code: '6591234567' }), 'Error'],
+      [Object.assign(new Error('could not read +6591234567'), { name: '6591234567' }), 'Error'],
       [new TypeError('could not read +6591234567'), 'TypeError'],
       ['plain string +6591234567', 'unknown'],
     ] as const) {
@@ -637,12 +639,23 @@ describe('diagnostics: a failed store call is told apart from a slow one', () =>
     }
   });
 
-  it('labels a failed retry enqueue as a queue error, not a store error', async () => {
-    const ctx = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'gateway_error', 3) });
-    const seen: unknown[] = [];
-    ctx.deps.onDiagnostic = (d) => void seen.push(d);
-    ctx.queue.enqueue = () => Promise.reject(Object.assign(new Error('queue refused +6591234567'), { code: 7 }));
-    await handlePostStreamTwiml(ctx.deps, IDS, 'att-3');
-    expect(seen).toEqual([{ reason: 'queue_error', step: 'retry_enqueue', code: '7' }]);
+  it('labels a failed retry enqueue as a queue error, and a failed resident read for the retry as a store error', async () => {
+    const queueFails = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'gateway_error', 3) });
+    const q: unknown[] = [];
+    queueFails.deps.onDiagnostic = (d) => void q.push(d);
+    queueFails.queue.enqueue = () => Promise.reject(Object.assign(new Error('queue refused +6591234567'), { code: 7 }));
+    const a = await handlePostStreamTwiml(queueFails.deps, IDS, 'att-3');
+    expect(q).toEqual([{ reason: 'queue_error', step: 'retry_enqueue', code: 'PERMISSION_DENIED' }]);
+
+    const readFails = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'gateway_error', 3) });
+    const r: unknown[] = [];
+    readFails.deps.onDiagnostic = (d) => void r.push(d);
+    const real = readFails.store.getResident.bind(readFails.store);
+    let reads = 0;
+    // The first read is the handler's own; the retry's read is the one that fails.
+    readFails.store.getResident = (id) => (++reads === 1 ? real(id) : Promise.reject(Object.assign(new Error('read +6591234567'), { code: 14 })));
+    const b = await handlePostStreamTwiml(readFails.deps, IDS, 'att-3');
+    expect(r).toEqual([{ reason: 'store_error', step: 'retry_prepare', code: 'UNAVAILABLE' }]);
+    expect(b).toBe(a); // the caller hears the same either way
   });
 });

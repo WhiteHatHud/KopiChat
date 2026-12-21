@@ -279,17 +279,29 @@ async function deferDailyCheckIn(deps: CallDeps, input: PlaceCallInput): Promise
 }
 
 export async function enqueueCheckInRetry(deps: CallDeps, input: PlaceCallInput): Promise<boolean> {
+  const next = await prepareCheckInRetry(deps, input);
+  if (!next) return false;
+  await enqueuePreparedRetry(deps, next);
+  return true;
+}
+
+/** The retry that would follow `input`, or null if there is none (attempts used up, resident inactive, consent gone). Reads the store only. */
+export async function prepareCheckInRetry(deps: CallDeps, input: PlaceCallInput): Promise<PlaceCallInput | null> {
   const next = input.attempt + 1;
-  if (next >= deps.config.maxAttempts) return false;
+  if (next >= deps.config.maxAttempts) return null;
   const resident = await deps.store.getResident(input.residentId);
-  if (!resident?.active || !isCallConsentValid(resident.callConsent, input.consentRevision)) return false;
+  if (!resident?.active || !isCallConsentValid(resident.callConsent, input.consentRevision)) return null;
+  return { ...input, attempt: next };
+}
+
+/** Queues a retry made by `prepareCheckInRetry`. Calls the queue only. */
+export async function enqueuePreparedRetry(deps: CallDeps, retry: PlaceCallInput): Promise<void> {
   await deps.queue.enqueue({
-    name: buildScheduledDialId(input.residentId, input.localDate, next),
+    name: buildScheduledDialId(retry.residentId, retry.localDate, retry.attempt),
     path: PLACE_CALL_PATH,
-    body: { ...input, attempt: next } satisfies PlaceCallInput,
+    body: retry satisfies PlaceCallInput,
     scheduleAt: new Date(deps.now().getTime() + deps.config.retryDelaySec * 1000),
   });
-  return true;
 }
 
 function withoutLease(c: CallRecord): CallRecord {

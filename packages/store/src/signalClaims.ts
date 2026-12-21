@@ -12,8 +12,9 @@ export interface SignalClaimParts {
 /**
  * The id of a signal's claim: a full SHA-256 over the organization, resident, source, call and attempt,
  * joined with `|`. For the id formats in use (store ids, `YYYY-MM-DD-n` call ids, `[\w.-]` attempt ids, fixed
- * source labels) no part contains `|`, so two different signals do not collide; a new id format that
- * could contain `|` must encode its parts first.
+ * source labels) no part contains `|`, so the join is not ambiguous: two different tuples never give the
+ * same string. A new id format that could contain `|` must encode its parts first. This says nothing about
+ * hash collisions, which are negligible but not impossible.
  */
 export function buildSignalClaimId(p: SignalClaimParts & { orgId: string; residentId: string }): string {
   return createHash('sha256').update([p.orgId, p.residentId, p.source, p.callId, p.attemptId].join('|')).digest('hex');
@@ -27,16 +28,22 @@ export function silenceClaimFor(i: { callId: string; attemptId?: string; stream?
   return { source: 'silence', callId: i.callId, attemptId: i.attemptId ?? (i.stream !== undefined ? `s${i.stream}` : 'legacy') };
 }
 
-/** Equality-only reads return at most this many open cases of a rule, in document-id order, in both stores. */
+/** At most this many open cases of a rule are read per status, in document-id byte order, in both stores. */
 export const OPEN_CASE_CANDIDATES = 5;
+
+/** Orders ids by their UTF-8 bytes, which is how Firestore orders documents by `__name__` (not locale collation). */
+export const compareIds = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 /**
  * Which open case a claim joins when a resident has more than one of a rule (the unkeyed race the ADR
- * tolerates): the earliest first detection, then the lowest id. Both stores fetch the first
- * `OPEN_CASE_CANDIDATES` by id with equality filters only and choose with this, so they agree.
+ * tolerates): the one with the earliest first detection, then the lowest id, **among the first
+ * `OPEN_CASE_CANDIDATES` candidates by id per status** (open before in progress). It is therefore the
+ * oldest among those candidates, not necessarily the oldest open case. Both stores fetch the candidates
+ * with equality filters only, whose result Firestore orders by the implicit `__name__` ascending
+ * (google/firestore/v1/query.proto, `StructuredQuery.order_by`), and `MemoryStore` sorts the same way.
  */
 export function chooseOpenCase(cases: StoredCase[]): StoredCase | null {
-  const sorted = [...cases].sort((a, b) => a.firstDetectedAt.localeCompare(b.firstDetectedAt) || a.id.localeCompare(b.id));
+  const sorted = [...cases].sort((a, b) => compareIds(a.firstDetectedAt, b.firstDetectedAt) || compareIds(a.id, b.id));
   return sorted[0] ?? null;
 }
 

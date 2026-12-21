@@ -813,6 +813,7 @@ describe('the no-response backstop shares the gateway’s claim (ADR 0008, round
     const cases = await store.listCasesByResident('res-1');
     expect(cases).toHaveLength(1);
     expect(silenceOnly(cases[0]!)).toHaveLength(1);
+    expect(cases[0]!.detections.filter((d) => !d.noResponse)).toHaveLength(1); // the speech I1, once
   });
 
   it('dispatches a replayed pending entry under its stored attempt count', async () => {
