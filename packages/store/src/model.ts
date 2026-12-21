@@ -203,6 +203,12 @@ export interface CallRecord {
     /** The attempt `currentId` was reserved to follow, so a repeated request for it gets the same answer. */
     successorOf?: string;
     reservedAt: string;
+    /**
+     * A fingerprint (`at|endedBy`) of the ending on the record when this attempt was reserved. An ending
+     * from a gateway that does not stamp attempts is this attempt's only if it differs from it, which
+     * does not depend on the two services' clocks agreeing.
+     */
+    priorEnding?: string;
   };
   /** Set by the Voice Gateway when the conversation ends; tells Twilio what to do next. */
   conversation?: {

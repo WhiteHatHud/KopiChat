@@ -430,7 +430,16 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
   if (deps.config.voiceStreamUrl) {
     const reservation = await reserveConnectionAttempt(deps, { residentId: r.id, callId }, { reuseUnadmitted: true });
     if (reservation.kind !== 'reserved') {
-      await deps.store.updateCall(r.id, callId, (c) => (c.dialLease?.token === token ? withoutLease(c) : null));
+      // A staff call already holds the line from the request; nobody will place it now, so it fails
+      // and frees the line rather than leaving the next request to wait for the hold to expire.
+      await deps.store.updateCall(r.id, callId, (c) =>
+        c.dialLease?.token !== token
+          ? null
+          : staff
+            ? { ...withoutLease(c), status: 'failed', endedAt: deps.now().toISOString(), failure: { code: 'not_connectable', message: 'The call could not be connected', retryable: false } }
+            : withoutLease(c),
+      );
+      if (staff) await releaseSeniorLine(deps, r.id, callId);
       return { outcome: 'skipped', reason: 'already_handled' };
     }
     attemptId = reservation.attemptId;

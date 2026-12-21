@@ -36,7 +36,7 @@ Twilio documents that Media Streams handshakes carry `X-Twilio-Signature`. It do
 See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `packages/core/src/missedCheckIn.ts`, `services/voice-gateway/src/session.ts`, `services/telephony/src/bridge.ts`, `services/telephony/src/app.ts`. Everything else is tests and docs.
 
 ## Tests
-- Baseline: 1477 passed, 36 skipped. Final: 1610 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
+- Baseline: 1477 passed, 36 skipped. Final: 1628 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
 - Retry safety: the stream slot and the leg status result reset their flags at the top of the store callback, because a Firestore transaction can run it more than once (`firestore.ts:88`). A test replays the callback on a stale then a fresh snapshot. Pressing 1 waits at most one second for its record to be written, so tracking cannot delay the bridge; a test with a write that never completes pins this.
 - New files: `services/voice-gateway/test/streamEnd.test.ts` (A1, A2, A3, A4), `services/telephony/test/emergencyLegs.test.ts` (A5), `services/telephony/test/voiceContract.test.ts` (A8).
 - Extended: `services/telephony/test/bridge.test.ts` (A4 reconnect and breaker, A6, A7), `packages/core/test/missedCheckIn.test.ts` (A4).
@@ -75,7 +75,10 @@ See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `pac
 
 ## Round 5: single-transaction after-stream decision (see ADR 0008, Round 5)
 - Blocker, S1, S3, S4 done; 15 tests added in `services/telephony/test/connectionAttempts.test.ts` (14 failed against 506c360, all pass now).
-- S2 pending owner: `Store.createCaseIfAbsent` (types.ts, memory.ts, firestore.ts), optional `signalKey` in `persistImpactSignals` (detections.ts), optional `signalKeys` on `StoredCase` with dedupe inside `mutateCase`.
+## Round 6
+- S2 done (owner-approved, additive): `Store.createCaseIfAbsent` (types/memory/firestore), `signalKey` in `persistImpactSignals`, `StoredCase.signalKeys`. Tests: `packages/store/test/signalKey.test.ts`, `services/voice-gateway/test/noResponse.test.ts`.
+- Blocker: a timeout defers (`Pause` + signed `Redirect`, `&deferred=1..2`) instead of hanging up; emergency on any read or in the transaction gives the conference.
+- S1: `connection.priorEnding` fingerprint replaces the `reservedAt` clock comparison. Stale breaker, late enqueue, and staff refusal (fail the call, release the line) tested; staff cooldown slot in `services/api` is a Workstream C / owner follow-up.
 
 ## Known limitations and deferred
 - A transfer task that dies after Twilio accepted a call and before the call id is written can still ring that leg twice. Delivery stays at-least-once. `placeCall` timeout reconciliation remains deferred.

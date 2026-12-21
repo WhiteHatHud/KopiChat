@@ -87,7 +87,13 @@ function reserveOn(
     result: { kind: 'reserved', attemptId, attempts: used + 1 },
     next: {
       ...c,
-      connection: { attempts: used + 1, currentId: attemptId, ...(opts.after !== undefined ? { successorOf: opts.after } : {}), reservedAt },
+      connection: {
+        attempts: used + 1,
+        currentId: attemptId,
+        ...(opts.after !== undefined ? { successorOf: opts.after } : {}),
+        reservedAt,
+        priorEnding: endingFingerprint(c.conversation),
+      },
     },
   };
 }
@@ -112,18 +118,24 @@ export async function reserveConnectionAttempt(
   return result;
 }
 
+/** Names an ending without relying on a clock comparison between services. */
+function endingFingerprint(e: CallRecord['conversation']): string {
+  return e ? `${e.at}|${e.endedBy}` : 'none';
+}
+
 const INTENTIONAL = (e: ConversationEnd) => e !== 'gateway_error' && e !== 'stream_dropped';
 
 /**
  * This attempt's own ending, if it is on the record. An ending carries the attempt that wrote it. One
- * written by a gateway from before attempts carries none, and counts only if it was written after
- * this attempt was reserved, so an earlier attempt's unstamped ending is never taken for it.
+ * written by a gateway from before attempts carries none, and counts only if it is not the ending
+ * that was already there when this attempt was reserved (compared by content, not by time, so skew
+ * between the services' clocks cannot matter).
  */
 function ownEnding(c: CallRecord, attemptId: string, conn: NonNullable<CallRecord['connection']>) {
   const e = c.conversation;
   if (!e) return undefined;
   if (e.attemptId !== undefined) return e.attemptId === attemptId ? e : undefined;
-  return e.stream === undefined && e.at >= conn.reservedAt ? e : undefined;
+  return e.stream === undefined && endingFingerprint(e) !== (conn.priorEnding ?? 'none') ? e : undefined;
 }
 
 type Decision =
@@ -216,19 +228,34 @@ const MAX_HANDLER_MS = 8000;
  * A request without an attempt id (an older URL) is a call from before attempts.
  *
  * Every dependency is bounded by one deadline from entry (`MAX_HANDLER_MS`). If a read or the
- * decision does not finish in time the result is not known, so the senior is told, without a
- * promise, that the call cannot continue, and nothing is queued. A reservation that committed after
- * that is an attempt nobody connects to.
+ * decision does not finish in time the state is not known, and the senior is never hung up on for
+ * that: the answer pauses and redirects to this same decision (`deferred` counts the redirects, at
+ * most `MAX_DEFERRALS`), which finds an emergency, or a reservation that committed late, and acts on
+ * it. Only after the last deferral is the senior told, without a promise, that the call cannot
+ * continue, and nothing is queued. Work that was still running when a request gave up can land
+ * afterwards (a failure record, a retry task); that is the cost of not waiting for it.
  *
  * A gateway the breaker has given up on skips the reconnections and the retry. The senior is on
  * the phone by then and has to be told something, so there is still an apology, but it no longer
  * promises a call back in a few minutes when nothing is going to call back.
  */
-export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemptId?: string): Promise<string> {
+export const MAX_DEFERRALS = 2;
+
+export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemptId?: string, deferred = 0): Promise<string> {
   const mono = deps.monotonicMs ?? (() => performance.now());
   const deadline = mono() + (deps.afterStreamDeadlineMs ?? MAX_HANDLER_MS);
   const left = () => deadline - mono();
-  const uncertain = () => `<Response>${renderSay(deps, "I'm sorry, we're having a technical problem, so we can't talk right now. Goodbye.")}<Hangup/></Response>`;
+  // An unknown state is never answered with a hang-up while a deferral is left: an emergency that
+  // committed meanwhile would be cut off. The request comes back to this decision, signed with the
+  // rest of its URL, and only the last one gives up.
+  const uncertain = () =>
+    deferred < MAX_DEFERRALS
+      ? '<Response><Pause length="1"/><Redirect method="POST">' +
+        escapeTwimlText(
+          `${deps.config.publicBaseUrl}/twilio/after-stream?${query(ids)}${attemptId !== undefined ? `&attempt=${encodeURIComponent(attemptId)}` : ''}&deferred=${deferred + 1}`,
+        ) +
+        '</Redirect></Response>'
+      : `<Response>${renderSay(deps, "I'm sorry, we're having a technical problem, so we can't talk right now. Goodbye.")}<Hangup/></Response>`;
   const conference = () =>
     '<Response><Dial><Conference startConferenceOnEnter="false" endConferenceOnExit="true" beep="false" ' +
     `waitUrl="${escapeTwimlText(`${deps.config.publicBaseUrl}/twilio/hold?${query(ids)}`)}" waitMethod="POST">` +

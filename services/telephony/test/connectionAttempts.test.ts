@@ -1,7 +1,7 @@
 import { logVoiceFailure } from '@kopichat/core';
 import type { CallRecord } from '@kopichat/store';
 import { describe, expect, it } from 'vitest';
-import { handlePostStreamTwiml, MAX_STREAMS, reserveConnectionAttempt } from '../src/bridge.js';
+import { handlePostStreamTwiml, MAX_DEFERRALS, MAX_STREAMS, reserveConnectionAttempt } from '../src/bridge.js';
 import { executeOutboundCall } from '../src/calls.js';
 import { makeDeps, NOW, resident } from './fixtures.js';
 
@@ -347,11 +347,41 @@ describe('call from before attempts, and an older gateway', () => {
     expect(await call(ctx)).toEqual(before);
   });
 
-  it('takes an unstamped ending written after the attempt was reserved as that attempt’s, and an earlier one as not', async () => {
-    const later = await setup({ ...admitted(2, 'att-2', { successorOf: 'att-1' }), conversation: { endedBy: 'agent', at: new Date(NOW.getTime() + 5000).toISOString() } });
-    expect(await handlePostStreamTwiml(later.deps, IDS, 'att-2')).toBe('<Response><Hangup/></Response>');
-    const earlier = await setup({ ...admitted(2, 'att-2', { successorOf: 'att-1' }), conversation: { endedBy: 'agent', at: new Date(NOW.getTime() - 5000).toISOString() } });
-    expect(await handlePostStreamTwiml(earlier.deps, IDS, 'att-2')).toContain('<Stream');
+  const print = (e: { at: string; endedBy: string }) => `${e.at}|${e.endedBy}`;
+
+  it('takes an unstamped ending that differs from the one present at reservation as the attempt’s, however the clocks differ', async () => {
+    const before = { endedBy: 'stream_dropped' as const, at: new Date(NOW.getTime() + 9000).toISOString() };
+    // The gateway's clock is behind telephony's: its ending is stamped earlier than the reservation.
+    const behind = await setup({
+      ...admitted(2, 'att-2', { successorOf: 'att-1', priorEnding: print(before) }),
+      conversation: { endedBy: 'agent', at: new Date(NOW.getTime() - 5000).toISOString() },
+    });
+    expect(await handlePostStreamTwiml(behind.deps, IDS, 'att-2')).toBe('<Response><Hangup/></Response>');
+    // And ahead of it.
+    const ahead = await setup({
+      ...admitted(2, 'att-2', { successorOf: 'att-1', priorEnding: print(before) }),
+      conversation: { endedBy: 'agent', at: new Date(NOW.getTime() + 60000).toISOString() },
+    });
+    expect(await handlePostStreamTwiml(ahead.deps, IDS, 'att-2')).toBe('<Response><Hangup/></Response>');
+  });
+
+  it('never takes the ending that was already there at reservation for the new attempt, even when it is stamped later than the reservation', async () => {
+    const old = { endedBy: 'agent' as const, at: new Date(NOW.getTime() + 9000).toISOString() };
+    const ctx = await setup({
+      ...admitted(2, 'att-2', { successorOf: 'att-1', priorEnding: print(old) }),
+      conversation: old,
+    });
+    let sleeps = 0;
+    ctx.deps.sleep = async () => void sleeps++;
+    expect(await handlePostStreamTwiml(ctx.deps, IDS, 'att-2')).toContain('<Stream');
+    expect(sleeps).toBeGreaterThan(0); // it waited for att-2's own ending, which has not come
+  });
+
+  it('records the ending it found when it reserves', async () => {
+    const dropped = { endedBy: 'stream_dropped' as const, at: NOW.toISOString(), stream: 1, attemptId: 'att-1' };
+    const ctx = await setup({ ...admitted(1), conversation: dropped });
+    await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect((await call(ctx)).connection!.priorEnding).toBe(print(dropped));
   });
 });
 
@@ -363,23 +393,23 @@ describe('one deadline bounds every dependency', () => {
     ['the first read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getCall = never)],
     ['the resident read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getResident = never)],
     ['the breaker read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getGatewayBreaker = never)],
-  ])('answers without a promise when %s never completes', async (_l, hang) => {
+  ])('answers without a promise, once the deferrals are used, when %s never completes', async (_l, hang) => {
     const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
     ctx.deps.afterStreamDeadlineMs = 40;
     hang(ctx);
     const started = Date.now();
-    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1', MAX_DEFERRALS);
     expect(Date.now() - started).toBeLessThan(2000);
     expect(xml).toContain(NO_PROMISE);
     expect(xml).not.toContain('call you back');
     expect(ctx.queue.tasks).toHaveLength(0);
   });
 
-  it('treats a decision write whose result is unknown as unknown: no connect, no retry, no promise', async () => {
+  it('treats a decision write whose result is unknown as unknown, after the last deferral: no connect, no retry, no promise', async () => {
     const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
     ctx.deps.afterStreamDeadlineMs = 40;
     ctx.store.updateCall = never;
-    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1', MAX_DEFERRALS);
     expect(xml).toContain(NO_PROMISE);
     expect(xml).not.toContain('<Stream');
     expect(ctx.queue.tasks).toHaveLength(0);
@@ -403,5 +433,154 @@ describe('placement', () => {
     expect(out.outcome).toBe('placed');
     expect((await ctx.store.getCall('res-1', '2026-10-02-0'))!.connection).toBeUndefined();
     expect(ctx.telephony.calls[0]!.twiml).not.toContain('<Stream');
+  });
+});
+
+
+describe('an unknown state is never answered with a hang-up', () => {
+  const never = () => new Promise<never>(() => {});
+  const stallOnce = <T extends object>(o: T, name: keyof T) => {
+    const real = (o[name] as unknown as (...a: unknown[]) => unknown).bind(o);
+    let done = false;
+    (o as Record<keyof T, unknown>)[name] = (...a: unknown[]) => (done ? real(...a) : ((done = true), never()));
+  };
+  const redirects = (xml: string) => /<Redirect[^>]*>([^<]*)<\/Redirect>/.exec(xml)?.[1]?.replace(/&amp;/g, '&');
+  const deferredIn = (url: string | undefined) => Number(/deferred=(\d)/.exec(url ?? '')?.[1]);
+  const reenter = (ctx: Awaited<ReturnType<typeof setup>>, xml: string, attempt = 'att-1') =>
+    handlePostStreamTwiml(ctx.deps, IDS, attempt, deferredIn(redirects(xml)));
+
+  it('defers when a read stalls, and bridges the conference when an emergency committed during the stall', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    stallOnce(ctx.store, 'getResident');
+    const first = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(first).toContain('<Pause');
+    expect(first).not.toContain('<Hangup');
+    expect(redirects(first)).toContain('/twilio/after-stream?');
+    expect(redirects(first)).toContain('attempt=att-1');
+    expect(deferredIn(redirects(first))).toBe(1);
+    await ctx.store.updateCall('res-1', IDS.callId, (c) => ({ ...c, emergency: EMERGENCY }));
+    expect(await reenter(ctx, first)).toContain('<Conference');
+    expect((await call(ctx)).failure).toBeUndefined();
+  });
+
+  it('defers when the first read stalls over an emergency that is already committed, then bridges it', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped'), emergency: EMERGENCY });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    stallOnce(ctx.store, 'getCall');
+    const first = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(first).toContain('<Redirect');
+    expect(first).not.toContain('<Hangup');
+    expect(await reenter(ctx, first)).toContain('<Conference');
+  });
+
+  it('bridges the conference when the decision write stalls and the emergency commits in the meantime', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    stallOnce(ctx.store, 'updateCall');
+    const first = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(first).toContain('<Redirect');
+    await ctx.store.updateCall('res-1', IDS.callId, (c) => ({ ...c, emergency: EMERGENCY }));
+    expect(await reenter(ctx, first)).toContain('<Conference');
+  });
+
+  it('gives the no-promise apology only after the last deferral', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    ctx.store.getResident = never;
+    let xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    const seen = [deferredIn(redirects(xml))];
+    xml = await reenter(ctx, xml);
+    seen.push(deferredIn(redirects(xml)));
+    expect(seen).toEqual([1, 2]);
+    xml = await reenter(ctx, xml);
+    expect(xml).not.toContain('<Redirect');
+    expect(xml).toContain('technical problem');
+    expect(xml).not.toContain('call you back');
+    expect(xml).toContain('<Hangup');
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+
+  it('is idempotent on re-entry: a reservation that committed during the stall is connected once, with no failure and no retry', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    const real = ctx.store.updateCall.bind(ctx.store);
+    let stalled = false;
+    ctx.store.updateCall = ((...a: Parameters<typeof real>) => {
+      if (stalled) return real(...a);
+      stalled = true;
+      void real(...a); // commits, but the answer never comes back in time
+      return never();
+    }) as typeof real;
+    const first = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(first).toContain('<Redirect');
+    const reserved = (await call(ctx)).connection!;
+    expect(reserved).toMatchObject({ attempts: 2, successorOf: 'att-1' });
+    const second = await reenter(ctx, first);
+    expect(second).toContain(`name="attemptId" value="${reserved.currentId}"`);
+    const third = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1', 1);
+    expect(third).toBe(second);
+    const after = await call(ctx);
+    expect(after.connection).toEqual(reserved);
+    expect(after.failure).toBeUndefined();
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+});
+
+describe('what a stale breaker read costs, and late work', () => {
+  it('connects once more when the breaker went down after it was read, and still bridges an emergency', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    const real = ctx.store.getGatewayBreaker.bind(ctx.store);
+    ctx.store.getGatewayBreaker = async () => {
+      const b = await real();
+      await ctx.store.mutateGatewayBreaker((x) => logVoiceFailure(x, SPEND_CAP, ctx.clock.now));
+      return b;
+    };
+    // Accepted: at most this one reconnect into a gateway that has just gone down.
+    expect(await handlePostStreamTwiml(ctx.deps, IDS, 'att-1')).toContain('<Stream');
+    expect((await call(ctx)).failure).toBeUndefined();
+
+    const emergency = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped'), emergency: EMERGENCY });
+    expect(await handlePostStreamTwiml(emergency.deps, IDS, 'att-1')).toContain('<Conference');
+  });
+
+  it('answers without a promise when the retry enqueue settles after the deadline, and the retry may still land afterwards', async () => {
+    const ctx = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'gateway_error', 3) });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = ctx.queue.enqueue.bind(ctx.queue);
+    ctx.queue.enqueue = async (req) => {
+      await gate;
+      return real(req);
+    };
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-3');
+    expect(xml).toContain('technical problem');
+    expect(xml).not.toContain('call you back');
+    expect(ctx.queue.tasks).toHaveLength(0);
+    release();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.queue.tasks).toHaveLength(1); // late, as ADR 0008 says
+  });
+});
+
+describe('a refused first reservation on a staff call', () => {
+  it('fails the staff call and releases the line it held', async () => {
+    const ctx = makeDeps({ voiceStreamUrl: 'wss://gw.example/twilio/stream' });
+    const staffId = '2026-10-02-now-1';
+    await ctx.store.createResident(
+      resident('res-1', {
+        callSlot: { callId: staffId, at: NOW.toISOString(), until: new Date(NOW.getTime() + 300_000).toISOString() },
+        lastStaffCall: { callId: staffId, at: NOW.toISOString(), requestedBy: 'staff-1' },
+      }),
+    );
+    await ctx.store.createCallIfAbsent(callDoc({ id: staffId, status: 'scheduled', providerCallId: undefined, connection: undefined, mediaExpiredAt: NOW.toISOString(), trigger: 'staff', requestedBy: 'staff-1' }));
+    const out = await executeOutboundCall(ctx.deps, { residentId: 'res-1', localDate: '2026-10-02', attempt: 0, staff: { seq: 1, requestedBy: 'staff-1' } }, 0);
+    expect(out.outcome).toBe('skipped');
+    expect(ctx.telephony.calls).toHaveLength(0);
+    const rec = (await ctx.store.getCall('res-1', staffId))!;
+    expect(rec.status).toBe('failed');
+    expect(rec.dialLease).toBeUndefined();
+    expect((await ctx.store.getResident('res-1'))!.callSlot).toBeUndefined();
   });
 });
