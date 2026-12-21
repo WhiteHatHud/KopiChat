@@ -508,7 +508,7 @@ describe('ADR 0008: the no-response alert', () => {
   it('writes one case when the same attempt’s alert is raised twice at once', async () => {
     const ctx = await setup();
     const h = handler(ctx);
-    const input = { resident: (await ctx.store.getResident(IDS.residentId))!, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', idempotencyKey: `${IDS.callId}:att-1` };
+    const input = { resident: (await ctx.store.getResident(IDS.residentId))!, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', idempotencyKey: `${IDS.residentId}|${IDS.callId}|att-1` };
     const [a, b] = await Promise.all([h.flag(input), h.flag(input)]);
     expect(a).toBe(b);
     expect(await ctx.store.listCasesByResident(IDS.residentId)).toHaveLength(1);

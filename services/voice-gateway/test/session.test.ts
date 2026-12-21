@@ -1184,7 +1184,7 @@ describe('stepped no-response checks', () => {
       expect(ctx.gemini.texts).not.toContain(buildSilenceSignOffCue('Auntie Mei'));
       await vi.advanceTimersByTimeAsync(151);
       expect((await ctx.store.getCall(IDS.residentId, IDS.callId))!.conversation).toMatchObject({ endedBy: 'silent_after_greeting', noResponseEscalated: true });
-      expect((await ctx.store.getCall(IDS.residentId, IDS.callId))!.conversation?.noResponseCaseId).toMatch(/^silence-[0-9a-f]{16}$/);
+      expect((await ctx.store.getCall(IDS.residentId, IDS.callId))!.conversation?.noResponseCaseId).toMatch(/^silence-[0-9a-f]{64}$/);
       expect((await ctx.store.listCasesByResident(IDS.residentId))[0]).toMatchObject({ rule: 'I1', autoUrgency: 'emergency' });
       expect(ctx.emergency.raised).toHaveLength(0);
     } finally {

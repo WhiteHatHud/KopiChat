@@ -1047,7 +1047,7 @@ export class VoiceCallSession {
     }
     if (saved && raiseAlert && this.resident && this.deps.noResponse && (reason === 'silent_after_greeting' || reason === 'stopped_responding')) {
       try {
-        const noResponseCaseId = await this.deps.noResponse.flag({ resident: this.resident, kind: reason, at, idempotencyKey: `${ids.callId}:${this.attemptId ?? `s${this.streamNo}`}` });
+        const noResponseCaseId = await this.deps.noResponse.flag({ resident: this.resident, kind: reason, at, idempotencyKey: `${ids.residentId}|${ids.callId}|${this.attemptId ?? `s${this.streamNo}`}` });
         // Attached only while this stream's ending is still the latest.
         await this.deps.store.updateCall(ids.residentId, ids.callId, (c) =>
           this.supersededOn(c) ? null : { ...c, conversation: { ...c.conversation!, noResponseCaseId } },

@@ -204,11 +204,20 @@ describe('after-stream requests', () => {
 
   it.each([
     ['a completed call', { status: 'completed' as const }],
-    ['a call whose media expired', { mediaExpiredAt: NOW.toISOString() }],
   ])('does not reconnect %s', async (_l, patch) => {
     const ctx = await setup({ ...patch, connection: { attempts: 1, currentId: 'att-1', admittedId: 'att-1', reservedAt: NOW.toISOString() }, conversation: ended('att-1', 'stream_dropped') });
     expect(await handlePostStreamTwiml(ctx.deps, IDS, 'att-1')).toBe('<Response><Hangup/></Response>');
     expect((await call(ctx)).connection!.attempts).toBe(1);
+  });
+
+  it('does not reconnect a live daily call whose media expired: it apologises and queues a fresh retry', async () => {
+    const ctx = await setup({ mediaExpiredAt: NOW.toISOString(), streams: 1, connection: { attempts: 1, currentId: 'att-1', admittedId: 'att-1', reservedAt: NOW.toISOString() }, conversation: ended('att-1', 'stream_dropped') });
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(xml).not.toContain('<Stream');
+    expect(xml).toContain('call you back');
+    expect(ctx.queue.tasks).toHaveLength(1);
+    expect((await call(ctx)).connection!.attempts).toBe(1);
+    expect((await call(ctx)).failure).toMatchObject({ retryable: true });
   });
 
   it('does not reconnect for a senior whose call consent was withdrawn', async () => {
@@ -234,5 +243,165 @@ describe('after-stream requests', () => {
     expect((await call(ctx)).connection).toMatchObject({ attempts: 2 });
     const legacyEnded = await setup({ connection: undefined, streams: 1, conversation: { endedBy: 'agent', at: NOW.toISOString() } });
     expect(await handlePostStreamTwiml(legacyEnded.deps, IDS)).toBe('<Response><Hangup/></Response>');
+  });
+});
+
+const SPEND_CAP = 'closed: 1008 Spend cap breached for project: projects/1 for service: aiplatform.googleapis.com';
+const admitted = (attempts = 1, id = `att-${attempts}`, extra: Record<string, unknown> = {}) => ({
+  streams: attempts,
+  connection: { attempts, currentId: id, admittedId: id, reservedAt: NOW.toISOString(), ...extra },
+});
+
+/** Runs `commit` once, in the window between telephony's reads and its decision. */
+function inTheWindow(ctx: Awaited<ReturnType<typeof setup>>, commit: () => Promise<void>) {
+  let done = false;
+  const getResident = ctx.store.getResident.bind(ctx.store);
+  ctx.store.getResident = async (id) => {
+    if (!done) {
+      done = true;
+      await commit();
+    }
+    return getResident(id);
+  };
+}
+
+describe('the decision is taken on the record as it is when it is written', () => {
+  it('hangs up when the current attempt committed an intentional ending in the window, and keeps the silence ending', async () => {
+    const ctx = await setup(admitted(1));
+    const silence = { endedBy: 'silent_after_greeting' as const, at: new Date(NOW.getTime() + 1000).toISOString(), stream: 1, attemptId: 'att-1', silenceAlertAttemptId: 'att-1', noResponseEscalated: true };
+    inTheWindow(ctx, async () => void (await ctx.store.updateCall('res-1', IDS.callId, (c) => ({ ...c, conversation: silence }))));
+    expect(await handlePostStreamTwiml(ctx.deps, IDS, 'att-1')).toBe('<Response><Hangup/></Response>');
+    const after = await call(ctx);
+    expect(after.conversation).toEqual(silence);
+    expect(after.connection).toMatchObject({ attempts: 1, currentId: 'att-1' });
+  });
+
+  it('bridges the conference, not the apology, when an emergency is recorded in the window at the limit', async () => {
+    const ctx = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'stream_dropped', 3) });
+    inTheWindow(ctx, async () => void (await ctx.store.updateCall('res-1', IDS.callId, (c) => ({ ...c, emergency: EMERGENCY }))));
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-3');
+    expect(xml).toContain('<Conference');
+    expect((await call(ctx)).failure).toBeUndefined();
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+
+  it('hangs up, with no failure and no retry, when the breaker was down at the read but the call ended intentionally in the window', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    await ctx.store.mutateGatewayBreaker((b) => logVoiceFailure(b, SPEND_CAP, ctx.clock.now));
+    const getBreaker = ctx.store.getGatewayBreaker.bind(ctx.store);
+    ctx.store.getGatewayBreaker = async () => {
+      const b = await getBreaker();
+      await ctx.store.updateCall('res-1', IDS.callId, (c) => ({ ...c, conversation: ended('att-1', 'agent') }));
+      return b;
+    };
+    expect(await handlePostStreamTwiml(ctx.deps, IDS, 'att-1')).toBe('<Response><Hangup/></Response>');
+    expect((await call(ctx)).failure).toBeUndefined();
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+
+  it('answers a repeated predecessor request with the successor’s connect, and never fails the successor’s live call, with the breaker down', async () => {
+    const ctx = await setup({ ...admitted(2, 'att-2', { successorOf: 'att-1' }) });
+    await ctx.store.mutateGatewayBreaker((b) => logVoiceFailure(b, SPEND_CAP, ctx.clock.now));
+    const before = await call(ctx);
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(xml).toContain('name="attemptId" value="att-2"');
+    expect(xml).not.toContain('technical problem');
+    expect(await call(ctx)).toEqual(before);
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+
+  it('writes no failure and queues no retry for an attempt that was left behind', async () => {
+    const ctx = await setup({ ...admitted(3, 'att-3', { successorOf: 'att-2' }) });
+    await ctx.store.mutateGatewayBreaker((b) => logVoiceFailure(b, SPEND_CAP, ctx.clock.now));
+    expect(await handlePostStreamTwiml(ctx.deps, IDS, 'att-1')).toBe('<Response><Hangup/></Response>');
+    expect((await call(ctx)).failure).toBeUndefined();
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+
+  it('records the failure and queues a retry only for the attempt that owns the call', async () => {
+    const ctx = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'gateway_error', 3) });
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-3');
+    expect(xml).toContain('call you back');
+    expect((await call(ctx)).failure).toMatchObject({ retryable: true });
+    expect(ctx.queue.tasks).toHaveLength(1);
+  });
+});
+
+describe('call from before attempts, and an older gateway', () => {
+  const legacyCall = { connection: undefined, streams: 1, conversation: { endedBy: 'gateway_error' as const, at: NOW.toISOString() } };
+
+  it('moves a legacy call onto attempts once: a replayed unstamped request gets the same answer', async () => {
+    const ctx = await setup(legacyCall);
+    const first = await handlePostStreamTwiml(ctx.deps, IDS);
+    const stored = (await call(ctx)).connection!;
+    expect(stored).toMatchObject({ attempts: 2, successorOf: 'legacy' });
+    const second = await handlePostStreamTwiml(ctx.deps, IDS);
+    expect(second).toBe(first);
+    expect((await call(ctx)).connection).toEqual(stored);
+  });
+
+  it('ignores an unstamped request on a record that has attempts of its own', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    const before = await call(ctx);
+    expect(await handlePostStreamTwiml(ctx.deps, IDS)).toBe('<Response><Hangup/></Response>');
+    expect(await call(ctx)).toEqual(before);
+  });
+
+  it('takes an unstamped ending written after the attempt was reserved as that attempt’s, and an earlier one as not', async () => {
+    const later = await setup({ ...admitted(2, 'att-2', { successorOf: 'att-1' }), conversation: { endedBy: 'agent', at: new Date(NOW.getTime() + 5000).toISOString() } });
+    expect(await handlePostStreamTwiml(later.deps, IDS, 'att-2')).toBe('<Response><Hangup/></Response>');
+    const earlier = await setup({ ...admitted(2, 'att-2', { successorOf: 'att-1' }), conversation: { endedBy: 'agent', at: new Date(NOW.getTime() - 5000).toISOString() } });
+    expect(await handlePostStreamTwiml(earlier.deps, IDS, 'att-2')).toContain('<Stream');
+  });
+});
+
+describe('one deadline bounds every dependency', () => {
+  const never = () => new Promise<never>(() => {});
+  const NO_PROMISE = 'technical problem';
+
+  it.each([
+    ['the first read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getCall = never)],
+    ['the resident read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getResident = never)],
+    ['the breaker read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getGatewayBreaker = never)],
+  ])('answers without a promise when %s never completes', async (_l, hang) => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    hang(ctx);
+    const started = Date.now();
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(xml).toContain(NO_PROMISE);
+    expect(xml).not.toContain('call you back');
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+
+  it('treats a decision write whose result is unknown as unknown: no connect, no retry, no promise', async () => {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    ctx.store.updateCall = never;
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    expect(xml).toContain(NO_PROMISE);
+    expect(xml).not.toContain('<Stream');
+    expect(ctx.queue.tasks).toHaveLength(0);
+  });
+});
+
+describe('placement', () => {
+  it('does not place a call, or render a connect, when the first reservation is refused', async () => {
+    const ctx = makeDeps({ voiceStreamUrl: 'wss://gw.example/twilio/stream' });
+    await ctx.store.createResident(resident('res-1'));
+    await ctx.store.createCallIfAbsent(callDoc({ status: 'scheduled', providerCallId: undefined, connection: undefined, mediaExpiredAt: NOW.toISOString() }));
+    const out = await executeOutboundCall(ctx.deps, { residentId: 'res-1', localDate: '2026-10-02', attempt: 0 }, 0);
+    expect(out).toEqual({ outcome: 'skipped', reason: 'already_handled' });
+    expect(ctx.telephony.calls).toHaveLength(0);
+  });
+
+  it('reserves nothing in the test-message mode, which has no stream', async () => {
+    const ctx = makeDeps();
+    await ctx.store.createResident(resident('res-1'));
+    const out = await executeOutboundCall(ctx.deps, { residentId: 'res-1', localDate: '2026-10-02', attempt: 0 }, 0);
+    expect(out.outcome).toBe('placed');
+    expect((await ctx.store.getCall('res-1', '2026-10-02-0'))!.connection).toBeUndefined();
+    expect(ctx.telephony.calls[0]!.twiml).not.toContain('<Stream');
   });
 });

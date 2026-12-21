@@ -31,6 +31,10 @@ import { renderCheckInTwiml, TelephonyError, type TelephonyProvider } from './tw
 import { reserveConnectionAttempt } from './bridge.js';
 
 export interface CallDeps {
+  /** A clock that only moves forward, for the after-stream deadline. Overridable for tests. */
+  monotonicMs?: () => number;
+  /** The longest the after-stream request may take, covering every read and write. */
+  afterStreamDeadlineMs?: number;
   /** Waits between reads when a stream's ending has not been written yet. Overridable for tests. */
   sleep?: (ms: number) => Promise<void>;
   store: Store;
@@ -418,6 +422,20 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
     streamToken = current.streamToken!;
   }
 
+  // With streaming on, the first connection attempt is reserved before anything is taken for the
+  // call, and the TwiML that carries it is only rendered if the reservation holds (ADR 0008). A
+  // placement that is tried again reuses an unadmitted first reservation instead of counting twice.
+  // The test-message mode has no stream, so it has no attempt.
+  let attemptId: string | undefined;
+  if (deps.config.voiceStreamUrl) {
+    const reservation = await reserveConnectionAttempt(deps, { residentId: r.id, callId }, { reuseUnadmitted: true });
+    if (reservation.kind !== 'reserved') {
+      await deps.store.updateCall(r.id, callId, (c) => (c.dialLease?.token === token ? withoutLease(c) : null));
+      return { outcome: 'skipped', reason: 'already_handled' };
+    }
+    attemptId = reservation.attemptId;
+  }
+
   // The line first: a call that cannot ring yet must take neither the gateway's trial call nor
   // money from the month. Staff calls already hold it from the request; the daily check-in takes
   // it here, and waits for a staff call that is still going rather than ringing into it.
@@ -482,11 +500,6 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
   }
 
   const query = `residentId=${encodeURIComponent(r.id)}&callId=${encodeURIComponent(callId)}`;
-
-  // The first connection attempt is reserved before the TwiML that carries it exists (ADR 0008). A
-  // placement that is tried again reuses an unadmitted first reservation instead of counting twice.
-  const reservation = await reserveConnectionAttempt(deps, { residentId: r.id, callId }, { reuseUnadmitted: true });
-  const attemptId = reservation.kind === 'reserved' ? reservation.attemptId : undefined;
 
   try {
     const { providerCallId } = await deps.telephony.placeCall({

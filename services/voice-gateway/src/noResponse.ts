@@ -44,7 +44,7 @@ export class SilenceEscalationHandler implements SilenceEscalator {
 
 /** Ids that are the same for the same key, in the same order, so a repeated call writes the same documents. */
 function derivedIds(key: string): () => string {
-  const base = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  const base = createHash('sha256').update(key).digest('hex');
   let n = 0;
   return () => `silence-${base}${n++ ? `-${n - 1}` : ''}`;
 }

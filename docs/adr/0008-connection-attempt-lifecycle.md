@@ -136,7 +136,15 @@ Admission and lifecycle:
 - A call from before attempts that reconnects has no `connection`; its first reservation counts from its admitted `streams`, then it carries attempt ids.
 - A repeated after-stream request for the attempt that was already replaced returns the successor's `<Connect>` (the same answer as the first request) rather than a hang-up. A request for an attempt older than that hangs up and writes nothing.
 - The gateway still refuses a start when `streams` has reached `MAX_STREAMS_PER_CALL`, in addition to the attempt check.
-- A reservation refused because the call is over or its media expired hangs up with no apology and no retry; only the cap gives the apology and retry.
+- Superseded by round 5 (below): a terminal call hangs up; a live daily call whose media expired, or one at the cap, gets the apology and an eligible fresh retry.
+
+## Round 5: one transaction decides, S1 to S4
+
+- **Single decision.** After-stream reads the call, the resident and the breaker first (all bounded), then one `updateCall` decides among conference, hang-up, connect and apology on the record as it is when written. Inside it: emergency (conference, never limited), this attempt's own ending (intentional: hang up), live status, attempt ownership, then reserve or record the failure. The apology's failure write happens only for the current attempt or its recorded predecessor's first request; a repeated predecessor request gets the successor's connect and writes nothing. A retry is enqueued only if the transaction authorised it. Breaker and resident values read earlier are inputs, not decisions.
+- **Legacy and mixed versions (S1).** A call from before attempts is reserved once with `successorOf: 'legacy'`; a replay of the unstamped request is recognised inside the transaction and gets the same TwiML. An unstamped request on a record that already has attempts hangs up. An unstamped ending from an old gateway counts for the current attempt only if written at or after `reservedAt`. **Deploy the gateway first, then telephony.** Telephony first leaves old-gateway endings unstamped, which the rule above handles only on a best-effort basis.
+- **Deadline (S3).** A monotonic deadline from handler entry (default 8 s) bounds the first read, the resident and breaker reads, the decision write and the enqueue. On a timeout the answer is "technical problem, goodbye": no promise, no failure record, no retry. A reservation that commits late is an unconnected attempt that costs one of the cap; because no failure or ending is written, the call may later be classified as reached. This is best-effort.
+- **Placement (S4).** With streaming enabled, initial placement is gated on a successful reservation (refused: `skipped/already_handled`, lease released, no `<Connect>`). Test-message mode has no stream and reserves nothing.
+- **Open (S2).** Making the silence case creation idempotent needs a create-if-absent store method and a signal key on the case, outside Workstream A. Proposed to the owner; until then the analyzer duplicate-case risk above stands. The key is now a structured `residentId|callId|attemptId` with the full SHA-256 digest.
 
 ## Alternatives considered
 
