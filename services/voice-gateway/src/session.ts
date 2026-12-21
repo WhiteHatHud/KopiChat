@@ -17,6 +17,7 @@ import {
   checkCallMediaExpiry,
   reserveNextFollowUp,
   type CallRecord,
+  type CallStatus,
   type ConversationEnd,
   type EndChecks,
   type Resident,
@@ -136,6 +137,16 @@ function tokensMatch(expected: string | undefined, given: unknown): boolean {
   const b = Buffer.from(given);
   return a.length === b.length && timingSafeEqual(a, b);
 }
+
+/**
+ * Media streams one call may open: the first plus reconnects. Keep in step with `MAX_STREAMS` in
+ * services/telephony/src/bridge.ts, which stops asking for more at the same number. The gateway
+ * enforces it as well, so a stream that Twilio did not ask for cannot be added to a call.
+ */
+export const MAX_STREAMS_PER_CALL = 3;
+
+/** A stream is only for a call that is still being placed or is live (ADR 0006). */
+const LIVE_CALL_STATUSES: ReadonlySet<CallStatus> = new Set(['scheduled', 'in_progress']);
 
 /** Totals across the call's media streams; absent while no check has ever held a call open. */
 function addEndChecks(before: EndChecks | undefined, now: EndChecks): EndChecks | undefined {
@@ -273,9 +284,12 @@ export class VoiceCallSession {
     }
   }
 
-  /** Twilio closed the socket (the senior hung up or the call dropped). */
+  /**
+   * The socket closed without a `stop` from Twilio. Nothing here says the senior chose to leave, so
+   * it is a dropped stream unless the gateway had already chosen an ending (ADR 0006).
+   */
   async onSocketClosed(): Promise<void> {
-    await this.finish(this.endReason ?? 'resident');
+    await this.finish(this.endReason ?? 'stream_dropped');
   }
 
   private async onStart(msg: { start?: any; streamSid?: string }): Promise<void> {
@@ -292,11 +306,14 @@ export class VoiceCallSession {
       : [null, null];
     if (
       !call ||
+      !LIVE_CALL_STATUSES.has(call.status) ||
+      (call.streams ?? 0) >= MAX_STREAMS_PER_CALL ||
       call.mediaExpiredAt ||
       !resident?.active ||
       !isCallConsentValid(resident.callConsent, call.consentRevision) ||
       !tokensMatch(call.streamToken, p.streamToken) ||
-      (call.providerCallId && callSid && call.providerCallId !== callSid)
+      // Once the call has a Twilio id, a stream has to name it.
+      (call.providerCallId && call.providerCallId !== callSid)
     ) {
       this.deps.log.warn({ residentId, callId }, 'rejected media stream');
       this.state = 'done';
@@ -307,11 +324,24 @@ export class VoiceCallSession {
     this.ids = { residentId, callId };
     this.resident = resident;
     this.watcher = new AcuteSymptomWatcher();
-    const updated = await this.deps.store.updateCall(residentId, callId, (c) => ({
-      ...c,
-      streams: (c.streams ?? 0) + 1,
-      ...(callSid && !c.providerCallId ? { providerCallId: callSid } : {}),
-    }));
+    // The checks above read a copy, so the slot is taken again here, where reading and counting are
+    // one step: of two simultaneous starts for the last slot only one gets it.
+    let admitted = false;
+    const updated = await this.deps.store.updateCall(residentId, callId, (c) => {
+      if (!LIVE_CALL_STATUSES.has(c.status) || (c.streams ?? 0) >= MAX_STREAMS_PER_CALL) return null;
+      admitted = true;
+      return {
+        ...c,
+        streams: (c.streams ?? 0) + 1,
+        ...(callSid && !c.providerCallId ? { providerCallId: callSid } : {}),
+      };
+    });
+    if (!admitted) {
+      this.deps.log.warn({ residentId, callId }, 'rejected media stream');
+      this.state = 'done';
+      this.socket.close();
+      return;
+    }
     this.streamNo = updated.streams ?? 1;
     this.previousTurns = call.transcript ?? [];
     // A reconnected stream must not treat the quiet after the drop as a senior who never spoke.

@@ -274,6 +274,9 @@ export interface EndChecks {
  * who answers and never speaks at all may be unable to, while someone who answers, talks and then
  * goes quiet has most likely just walked away. Collapsing both into "the call completed" would lose
  * the first one, which is the more serious of the two.
+ *
+ * `stream_dropped` is a media stream that closed with no `stop` from Twilio and no ending the
+ * gateway chose itself. It says nothing about the senior (ADR 0006).
  */
 export type ConversationEnd =
   | 'agent'
@@ -282,7 +285,8 @@ export type ConversationEnd =
   | 'emergency'
   | 'gateway_error'
   | 'silent_after_greeting'
-  | 'stopped_responding';
+  | 'stopped_responding'
+  | 'stream_dropped';
 
 export interface EmergencyLeg {
   recipient: 'staff' | 'family';

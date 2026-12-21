@@ -31,7 +31,8 @@ function renderSay(deps: CallDeps, text: string): string {
  * Twilio requests this when the Voice Gateway closes the media stream. The gateway records why
  * the conversation ended before closing, so this decides the next step:
  * emergency -> bridge the senior into a conference with next-of-kin and AAC staff;
- * normal end -> hang up; dropped stream -> reconnect (a few times), then apologize and retry later.
+ * normal end -> hang up; gateway error or dropped stream -> reconnect (a few times), then apologize
+ * and retry later.
  *
  * A gateway the breaker has given up on skips the reconnections and the retry. The senior is on
  * the phone by then and has to be told something, so there is still an apology, but it no longer
@@ -48,7 +49,8 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds): Promi
     );
   }
   const ended = call.conversation?.endedBy;
-  if (ended && ended !== 'gateway_error') return HANGUP;
+  // An intentional ending hangs up. A failure, or a stream that just closed (ADR 0006), reconnects.
+  if (ended && ended !== 'gateway_error' && ended !== 'stream_dropped') return HANGUP;
 
   const resident = await deps.store.getResident(ids.residentId);
   if (!resident?.active || !isCallConsentValid(resident.callConsent, call.consentRevision)) return HANGUP;

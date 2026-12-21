@@ -32,11 +32,12 @@ export interface CheckInAttempt {
 }
 
 export function classifyMissedAttempt(a: CheckInAttempt): MissedReason | null {
-  if (a.status === 'completed' && a.endedBy !== 'gateway_error') return null;
+  // A stream that dropped without a stop is not a conversation that was held: nothing says the senior was reached.
+  if (a.status === 'completed' && a.endedBy !== 'gateway_error' && a.endedBy !== 'stream_dropped') return null;
   if (a.status === 'scheduled' || a.status === 'in_progress') return null;
   if (a.status === 'no_answer') return 'no_answer';
   if (a.failureCode === 'budget_exhausted') return 'budget';
-  if (a.failureCode === 'gateway_unavailable' || a.endedBy === 'gateway_error') return 'service_fault';
+  if (a.failureCode === 'gateway_unavailable' || a.endedBy === 'gateway_error' || a.endedBy === 'stream_dropped') return 'service_fault';
   return 'provider_fault';
 }
 

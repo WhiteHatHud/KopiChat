@@ -7,6 +7,7 @@ import {
   handleEmergencyKeypress,
   handlePostStreamTwiml,
   initiateEmergencyBridge,
+  MAX_STREAMS,
   renderEmergencyHoldTwiml,
 } from '../src/bridge.js';
 import { BASE_URL, makeDeps, NOW, resident, retryable, unverified } from './fixtures.js';
@@ -63,6 +64,33 @@ describe('handlePostStreamTwiml', () => {
     expect(xml).toContain('<Stream url="wss://gw.example/twilio/stream">');
     expect(xml).toContain('<Parameter name="streamToken" value="stream-secret"/>');
     expect(xml).toContain('/twilio/after-stream?residentId=res-1&amp;callId=2026-10-02-0');
+  });
+
+  it('reconnects after a stream that closed without a stop, and stops at the stream limit', async () => {
+    const dropped = { endedBy: 'stream_dropped' as const, at: NOW.toISOString() };
+    const first = await setup({ conversation: dropped, streams: 1 });
+    expect(await handlePostStreamTwiml(first.deps, IDS)).toContain('<Stream url="wss://gw.example/twilio/stream">');
+    const last = await setup({ conversation: dropped, streams: MAX_STREAMS - 1 });
+    expect(await handlePostStreamTwiml(last.deps, IDS)).toContain('<Stream url=');
+    const spent = await setup({ conversation: dropped, streams: MAX_STREAMS });
+    const xml = await handlePostStreamTwiml(spent.deps, IDS);
+    expect(xml).not.toContain('<Stream');
+    expect(xml).toContain('<Hangup/>');
+  });
+
+  it('does not reconnect a dropped stream into a gateway the breaker has given up on', async () => {
+    const { deps, store, clock } = await setup({ conversation: { endedBy: 'stream_dropped', at: NOW.toISOString() } });
+    await store.mutateGatewayBreaker((b) => logVoiceFailure(b, 'closed: 1008 Spend cap breached for project: projects/1 for service: aiplatform.googleapis.com', clock.now));
+    const xml = await handlePostStreamTwiml(deps, IDS);
+    expect(xml).not.toContain('<Stream');
+    expect(xml).toContain('our system isn&apos;t working');
+  });
+
+  it('still hangs up after every intentional ending', async () => {
+    for (const endedBy of ['agent', 'resident', 'time_limit', 'silent_after_greeting', 'stopped_responding'] as const) {
+      const { deps } = await setup({ conversation: { endedBy, at: NOW.toISOString() } });
+      expect(await handlePostStreamTwiml(deps, IDS)).toBe('<Response><Hangup/></Response>');
+    }
   });
 
   it('apologizes and schedules a retry once reconnects are exhausted', async () => {
