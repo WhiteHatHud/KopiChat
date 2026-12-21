@@ -371,17 +371,18 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
       // Reading the resident for the retry is a store step; only the queue call is a queue step.
       let queued = false;
       if (d.retry && latest.attempt !== undefined && !!latest.localDate) {
-        const retry = await bounded(
-          'retry_prepare',
-          Math.max(1, left()),
-          prepareCheckInRetry(deps, {
-            residentId: ids.residentId,
-            localDate: latest.localDate,
-            attempt: latest.attempt,
-            ...(latest.consentRevision ? { consentRevision: latest.consentRevision } : {}),
-          }),
-        );
-        if (retry !== TIMED_OUT && retry) {
+        const preparing = prepareCheckInRetry(deps, {
+          residentId: ids.residentId,
+          localDate: latest.localDate,
+          attempt: latest.attempt,
+          ...(latest.consentRevision ? { consentRevision: latest.consentRevision } : {}),
+        });
+        const retry = await bounded('retry_prepare', Math.max(1, left()), preparing);
+        if (retry === TIMED_OUT) {
+          // The read outlived the deadline. The caller is answered without a promise, but the retry is still
+          // queued if the read resolves (one enqueue; nothing else is kept running).
+          void preparing.then((late) => (late ? enqueuePreparedRetry(deps, late) : undefined)).catch(() => {});
+        } else if (retry) {
           queued = (await bounded('retry_enqueue', Math.max(1, left()), enqueuePreparedRetry(deps, retry).then(() => true as const), 'queue_error')) === true;
         }
       }

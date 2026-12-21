@@ -658,4 +658,30 @@ describe('diagnostics: a failed store call is told apart from a slow one', () =>
     expect(r).toEqual([{ reason: 'store_error', step: 'retry_prepare', code: 'UNAVAILABLE' }]);
     expect(b).toBe(a); // the caller hears the same either way
   });
+
+  it('still labels a rejection whose object cannot be inspected as a store error, not a timeout', async () => {
+    const hostile = (() => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; })();
+    const { seen, xml } = await diagnosed((c) => void (c.store.getResident = () => Promise.reject(hostile)));
+    expect(seen).toEqual([{ reason: 'store_error', step: 'resident', code: 'unknown' }]);
+    expect(xml).toContain('<Redirect');
+  });
+
+  it('still queues the retry when the resident read for it settles after the deadline, once, and says nothing promised', async () => {
+    const ctx = await setup({ ...admitted(MAX_STREAMS), conversation: ended('att-3', 'gateway_error', 3) });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    const real = ctx.store.getResident.bind(ctx.store);
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    // The handler's own read is the first; the retry's read is held past the deadline.
+    ctx.store.getResident = async (id) => (++reads === 1 ? real(id) : (await gate, real(id)));
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-3');
+    expect(xml).toContain('technical problem');
+    expect(xml).not.toContain('call you back');
+    expect(ctx.queue.tasks).toHaveLength(0);
+    release();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.queue.tasks).toHaveLength(1);
+    expect(ctx.queue.tasks[0]!.path).toBe('/tasks/place-call');
+  });
 });

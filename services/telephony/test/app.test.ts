@@ -395,6 +395,26 @@ describe('after-stream when the store misbehaves', () => {
     expect(lines.join('')).not.toMatch(/6591234567/);
   });
 
+  it('uses store wording when reading the resident for the retry fails', async () => {
+    const ctx = await fresh();
+    ctx.deps.afterStreamDeadlineMs = 1000;
+    await ctx.store.updateCall('res-1', '2026-10-02-0', (c) => ({
+      ...c,
+      streams: 3,
+      connection: { attempts: 3, currentId: 'att-3', admittedId: 'att-3', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'gateway_error', at: NOW.toISOString(), stream: 3, attemptId: 'att-3' },
+    }));
+    const real = ctx.store.getResident.bind(ctx.store);
+    let reads = 0;
+    ctx.store.getResident = (id) => (++reads === 1 ? real(id) : Promise.reject(Object.assign(new Error('x'), { code: 14 })));
+    const lines: string[] = [];
+    const app = createTelephonyServer({ ...ctx.deps, verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN, logger: { level: 'warn', stream: { write: (l: string) => void lines.push(l) } } as never });
+    await post(app, '/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-3');
+    const logged = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.step === 'retry_prepare');
+    expect(logged).toMatchObject({ reason: 'store_error', code: 'UNAVAILABLE' });
+    expect(String(logged!.msg)).toMatch(/resident for the retry/);
+  });
+
   it('defers when the resident read rejects, and when the transaction rejects', async () => {
     const a = await fresh();
     a.store.getResident = async () => {

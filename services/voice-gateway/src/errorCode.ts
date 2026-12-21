@@ -14,13 +14,18 @@ const GRPC = [
 const KNOWN_STRING_CODES: ReadonlySet<string> = new Set<string>([...GRPC, 'ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND']);
 
 export function errorCode(err: unknown): string {
-  const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
-  if (typeof code === 'number' && Number.isInteger(code) && code >= 0 && code < GRPC.length) return GRPC[code]!;
-  if (typeof code === 'string' && KNOWN_STRING_CODES.has(code)) return code;
-  if (err instanceof TypeError) return 'TypeError';
-  if (err instanceof RangeError) return 'RangeError';
-  if (err instanceof SyntaxError) return 'SyntaxError';
-  if (err instanceof ReferenceError) return 'ReferenceError';
-  if (err instanceof Error) return 'Error';
-  return 'unknown';
+  // Inspecting an error can itself throw (a getter, a Proxy trap, a revoked Proxy); a formatter must not.
+  try {
+    const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+    if (typeof code === 'number' && Number.isInteger(code) && code >= 0 && code < GRPC.length) return GRPC[code]!;
+    if (typeof code === 'string' && KNOWN_STRING_CODES.has(code)) return code;
+    if (err instanceof TypeError) return 'TypeError';
+    if (err instanceof RangeError) return 'RangeError';
+    if (err instanceof SyntaxError) return 'SyntaxError';
+    if (err instanceof ReferenceError) return 'ReferenceError';
+    if (err instanceof Error) return 'Error';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }

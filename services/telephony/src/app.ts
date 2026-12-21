@@ -253,9 +253,11 @@ export function createTelephonyServer(deps: TelephonyAppDeps): FastifyInstance {
               { ...ids, ...d },
               d.reason === 'queue_error'
                 ? 'after-stream could not queue the retry'
-                : d.reason === 'timeout'
-                  ? 'after-stream did not finish in time'
-                  : 'after-stream could not read or write the call',
+                : d.step === 'retry_prepare'
+                  ? 'after-stream could not read the resident for the retry'
+                  : d.reason === 'timeout'
+                    ? 'after-stream did not finish in time'
+                    : 'after-stream could not read or write the call',
             );
             deps.onDiagnostic?.(d);
           },

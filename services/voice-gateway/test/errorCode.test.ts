@@ -6,6 +6,9 @@ const PHONE = '+6591234567';
 const DIGITS = '6591234567';
 class Subclass extends Error {}
 class SubTypeError extends TypeError {}
+const throwingGetter = Object.defineProperty(new Error('m'), 'code', { get: () => { throw new Error(PHONE); } });
+const throwingTrap = new Proxy({}, { get: () => { throw new Error(PHONE); }, getPrototypeOf: () => { throw new Error(PHONE); } });
+const revoked = (() => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; })();
 const named = (name: string) => Object.assign(new Error('m'), { name });
 
 describe('errorCode: a closed allow-list, so nothing personal can reach a log', () => {
@@ -39,6 +42,9 @@ describe('errorCode: a closed allow-list, so nothing personal can reach a log', 
     ['a thrown string', PHONE],
     ['a thrown number', Number(DIGITS)],
     ['null', null],
+    ['a throwing code getter', throwingGetter],
+    ['a Proxy with throwing traps', throwingTrap],
+    ['a revoked Proxy', revoked],
     ['an object with a code and a name', { code: DIGITS, name: DIGITS }],
   ])('never returns anything from %s', (_label, err) => {
     const out = errorCode(err);
@@ -55,5 +61,12 @@ describe('errorCode: a closed allow-list, so nothing personal can reach a log', 
     ]);
     for (let n = -2; n < 40; n++) expect(vocabulary.has(errorCode(Object.assign(new Error('m'), { code: n })))).toBe(true);
     for (const s of ['', ' ', PHONE, 'UNAVAILABLE ', 'a'.repeat(1000)]) expect(vocabulary.has(errorCode(Object.assign(new Error('m'), { code: s })))).toBe(true);
+  });
+
+  it('never throws, whatever it is given', () => {
+    for (const err of [throwingGetter, throwingTrap, revoked]) expect(() => errorCode(err)).not.toThrow();
+    expect(errorCode(throwingGetter)).toBe('unknown');
+    expect(errorCode(throwingTrap)).toBe('unknown');
+    expect(errorCode(revoked)).toBe('unknown');
   });
 });

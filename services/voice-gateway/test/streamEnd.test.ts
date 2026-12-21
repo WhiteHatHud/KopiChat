@@ -559,6 +559,17 @@ describe('ADR 0008: the no-response alert', () => {
     expect(line!.obj).not.toHaveProperty('err');
   });
 
+  it('closes the socket and logs no message when the flag rejects with an object that cannot be inspected', async () => {
+    const ctx = await setup();
+    const hostile = (() => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; })();
+    Object.assign(ctx.deps, { noResponse: { flag: async () => { throw hostile; } } });
+    await escalateWith(ctx);
+    expect(ctx.socket.closed).toBe(true);
+    const line = ctx.logged.find((l) => /failed to flag/.test(String(l.msg)));
+    expect(line!.obj).toMatchObject({ code: 'unknown' });
+    expect(line!.obj).not.toHaveProperty('err');
+  });
+
   it('claims a legacy call by its stream, the same id the analyzer derives', async () => {
     const ctx = await setup({ call: { connection: undefined } });
     Object.assign(ctx.deps, { noResponse: handler(ctx) });

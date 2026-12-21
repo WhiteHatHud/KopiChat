@@ -36,7 +36,7 @@ Twilio documents that Media Streams handshakes carry `X-Twilio-Signature`. It do
 See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `packages/core/src/missedCheckIn.ts`, `services/voice-gateway/src/session.ts`, `services/telephony/src/bridge.ts`, `services/telephony/src/app.ts`. Everything else is tests and docs.
 
 ## Tests
-- Baseline: 1477 passed, 36 skipped. Final: 1719 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
+- Baseline: 1477 passed, 36 skipped. Final: 1731 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
 - Retry safety: the stream slot and the leg status result reset their flags at the top of the store callback, because a Firestore transaction can run it more than once (`firestore.ts:88`). A test replays the callback on a stale then a fresh snapshot. Pressing 1 waits at most one second for its record to be written, so tracking cannot delay the bridge; a test with a write that never completes pins this.
 - New files: `services/voice-gateway/test/streamEnd.test.ts` (A1, A2, A3, A4), `services/telephony/test/emergencyLegs.test.ts` (A5), `services/telephony/test/voiceContract.test.ts` (A8).
 - Extended: `services/telephony/test/bridge.test.ts` (A4 reconnect and breaker, A6, A7), `packages/core/test/missedCheckIn.test.ts` (A4).
@@ -95,6 +95,9 @@ See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `pac
 
 ## Round 10
 - `errorCode` is a closed allow-list (two identical copies, same test table); the retry is split into `retry_prepare` (store) and `retry_enqueue` (queue); memory ordering matches Firestore's byte order of document ids; open-case policy documented as the oldest among the first 5 candidates. Follow-up for the owner: older `err.message` logs outside these paths.
+
+## Round 11
+- `errorCode` cannot throw (try/catch, `unknown`); a late `retry_prepare` still queues the retry once; store wording for a `retry_prepare` failure; ADR recovery paragraph matches the code-only payload.
 
 ## Known limitations and deferred
 - A transfer task that dies after Twilio accepted a call and before the call id is written can still ring that leg twice. Delivery stays at-least-once. `placeCall` timeout reconciliation remains deferred.
