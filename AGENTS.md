@@ -28,6 +28,9 @@ Do not duplicate these docs; link to them.
 | Cost ledger pricing | [ADR 0003](docs/adr/0003-price-the-ledger-at-list-not-at-the-invoice.md) |
 | Organizations, accounts, verification | [ADR 0004](docs/adr/0004-organizations-and-accounts.md) |
 | Demo orgs: registered test phones only, masked numbers | [ADR 0005](docs/adr/0005-demo-organizations.md) |
+| Stream end reasons, emergency leg outcomes | [ADR 0006](docs/adr/0006-stream-end-reasons-and-emergency-leg-outcomes.md) |
+| Provider auth failures and recovery | [ADR 0007](docs/adr/0007-provider-auth-failures-and-recovery.md) |
+| Connection attempts, atomic signal ownership | [ADR 0008](docs/adr/0008-connection-attempt-lifecycle.md) |
 | Consent and PDPA | [docs/CONSENT_AND_PRIVACY.md](docs/CONSENT_AND_PRIVACY.md) |
 | AI spend ceiling | [docs/COST_CONTROL.md](docs/COST_CONTROL.md) |
 | Demo AACs | [docs/DEMO_COMPANIES.md](docs/DEMO_COMPANIES.md) |

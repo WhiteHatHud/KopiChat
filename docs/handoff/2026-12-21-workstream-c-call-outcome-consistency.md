@@ -35,3 +35,11 @@ Out of scope: telephony and voice-gateway behaviour (Workstream A), notifier (Wo
 - Depends on the final `ConversationEnd` values and any `conversation` field changes from Workstream A's attempt lifecycle. Do not start before that is integrated.
 - The server-side unreached-list logic in the API should agree with the new per-call classification. The implementer verifies this; it is not assumed.
 - Usual rules apply: local and mocked only, test first, independent review, no push or merge without owner approval.
+
+## Update after Phase 2 integration (2026-12-21)
+
+- The start condition is met: Workstreams A and B are merged into local `faheem` (see [the integration handoff](2026-12-21-phase2-integration.md)). Line numbers above should be re-checked on `faheem`.
+- Two items from Workstream A's handoff join the proposed scope:
+  - the API's staff-call cooldown (`lastStaffCall`) should agree with the attempt lifecycle in ADR 0008. Today a refused staff placement is marked failed `not_connectable` and the senior line is released in telephony, but the API's cooldown was not reviewed against it;
+  - the Call Now wording for `stream_dropped` (item 3).
+- Still required before starting: ownership agreed with the API and web app owners, and owner approval of the start.
