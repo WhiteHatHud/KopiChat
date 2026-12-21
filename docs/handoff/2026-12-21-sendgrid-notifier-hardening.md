@@ -2,34 +2,38 @@
 
 - Branch: `t3/sendgrid-notifier-hardening`
 - Base commit: `01fd88d`
-- Status: partial; B1 and B2 implemented, B3–B9 not completed.
+- Status: implementation and validation complete for B1–B9.
 
 ## Changes
 
 - SendGrid and Twilio SMS/voice classify HTTP 401/403 as permanent `provider_auth`; 429 and 5xx remain retryable.
 - The notifier logs a structured provider-auth configuration error with outbox id, channel, and code, without logging the provider message or destination.
-- Added channel classification and worker persistence tests.
+- Added two-step OIDC-protected recovery review/apply endpoints and exported recovery functions. Review output omits address/body, checks live same-org open cases, and apply requires explicit ids plus extra emergency/stale flags. Age bound defaults to 60 minutes and is configurable via `AUTH_RECOVERY_MAX_AGE_MIN` (1–1440).
+- Added recovery tests, subject CR/LF characterization, provider callback mismatch/order regression, and worker auth-failure persistence coverage.
+- Added a mocked outbox-to-SMS-and-email provider path test.
+- Added ADR 0007 covering auth failures, operator recovery, and at-least-once delivery.
 
 ## Tests
 
 - Baseline before edits: `npm run check` passed 1477, skipped 36.
 - B1 red test failed first as expected: Twilio 401/403 were retryable.
-- Focused suites: 52 passed.
-- `npm run typecheck` passed after the B1/B2 edits. Full final check/build not run.
+- Focused notifier suites: 67 passed.
+- Final `npm run check`: 1484 passed, 36 skipped (baseline 1477 passed, 36 skipped).
+- Final `npm run build`: passed.
 
 ## Decisions and blockers
 
 - Recovery max age should be a function option (default 60 minutes) to avoid changing `.env.example`, which is outside Workstream B file ownership.
 - Store case model exposes `StoredCase.status` and `closedAt`; recovery eligibility should require the linked case to exist, match `entry.orgId` (or resolved resident org when absent), and not have status `closed`.
-- No independent review was completed.
+- Subject CR/LF reproduction test passed: JSON request encoding kept the subject as text; no sanitization was needed.
+- B8 reproduction test passed after correcting setup to first persist a delivered callback; mismatch and backward-state updates leave the receipt unchanged.
+- Independent review remains outstanding.
 
 ## Next steps
 
-1. Implement and test B3 review/apply recovery, including explicit emergency/stale overrides and OIDC protection if exposed by route.
-2. Complete B4–B9 characterization/regression/integration tests; fix only reproduced issues.
-3. Add ADR 0007 for auth failure and recovery policy.
-4. Run `npm run check` and `npm run build`, obtain independent review, then update this handoff with final results.
+1. Obtain independent review for B1–B4 and B8.
+2. Commit the current changes from the orchestrator's writable Git environment.
 
 ## Resume
 
-Run `git status --short --branch`, then continue B3 in `services/notifier/src/worker.ts` and the owned outbox store files. Keep the task's ownership restrictions and use synthetic data with mocked senders only.
+Run `git status --short --branch`, review the diff, and create the proposed logical commits from the orchestrator's writable Git environment. Keep the task's ownership restrictions and use synthetic data with mocked senders only.
