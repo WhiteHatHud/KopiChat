@@ -358,7 +358,11 @@ describe('executeOutboundCall', () => {
     expect(twiml).toContain('<Parameter name="callId" value="2026-10-02-0"/>');
     expect(call.streamToken).toMatch(/^token-/);
     expect(twiml).toContain(`<Parameter name="streamToken" value="${call.streamToken}"/>`);
-    expect(twiml).toContain(`<Redirect method="POST">${BASE_URL}/twilio/after-stream?residentId=res-1&amp;callId=2026-10-02-0</Redirect>`);
+    // The first connection attempt is reserved before the TwiML is rendered, and named in it twice.
+    expect(call.connection).toMatchObject({ attempts: 1, currentId: expect.stringMatching(/^token-/) });
+    expect(call.connection!.currentId).not.toBe(call.streamToken);
+    expect(twiml).toContain(`<Parameter name="attemptId" value="${call.connection!.currentId}"/>`);
+    expect(twiml).toContain(`<Redirect method="POST">${BASE_URL}/twilio/after-stream?residentId=res-1&amp;callId=2026-10-02-0&amp;attempt=${call.connection!.currentId}</Redirect>`);
   });
 
   it('keeps the stream token when a stale lease is taken over', async () => {

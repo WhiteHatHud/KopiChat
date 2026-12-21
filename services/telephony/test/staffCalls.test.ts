@@ -133,8 +133,9 @@ describe('a staff-requested call', () => {
   it('does not promise a call back when the conversation cannot continue', async () => {
     const { deps, store, queue } = await seeded({ voiceStreamUrl: 'wss://gateway.example/stream' });
     await executeOutboundCall(deps, staff, 0);
-    await store.updateCall('res-1', STAFF_ID, (c) => ({ ...c, status: 'in_progress', streams: MAX_STREAMS }));
-    const twiml = await handlePostStreamTwiml(deps, { residentId: 'res-1', callId: STAFF_ID });
+    await store.updateCall('res-1', STAFF_ID, (c) => ({ ...c, status: 'in_progress', connection: { ...c.connection!, attempts: MAX_STREAMS } }));
+    const current = (await store.getCall('res-1', STAFF_ID))!.connection!.currentId;
+    const twiml = await handlePostStreamTwiml(deps, { residentId: 'res-1', callId: STAFF_ID }, current);
     expect(twiml).not.toContain('call you back');
     expect(twiml).toContain('care team');
     expect(queue.tasks).toEqual([]);

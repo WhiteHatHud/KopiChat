@@ -28,8 +28,17 @@ import {
 import { PLACE_CALL_PATH, type TaskQueue } from '@kopichat/cloud';
 import type { TelephonyConfig } from './config.js';
 import { renderCheckInTwiml, TelephonyError, type TelephonyProvider } from './twilio.js';
+import { reserveConnectionAttempt } from './bridge.js';
 
 export interface CallDeps {
+  /** A clock that only moves forward, for the after-stream deadline. Overridable for tests. */
+  monotonicMs?: () => number;
+  /** The longest the after-stream request may take, covering every read and write. */
+  afterStreamDeadlineMs?: number;
+  /** Waits between reads when a stream's ending has not been written yet. Overridable for tests. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Told when a store call in the after-stream path timed out or failed; never changes the answer. */
+  onDiagnostic?: (d: { reason: 'timeout' | 'store_error' | 'queue_error'; step: string; code?: string }) => void;
   store: Store;
   queue: TaskQueue;
   telephony: TelephonyProvider;
@@ -270,17 +279,29 @@ async function deferDailyCheckIn(deps: CallDeps, input: PlaceCallInput): Promise
 }
 
 export async function enqueueCheckInRetry(deps: CallDeps, input: PlaceCallInput): Promise<boolean> {
+  const next = await prepareCheckInRetry(deps, input);
+  if (!next) return false;
+  await enqueuePreparedRetry(deps, next);
+  return true;
+}
+
+/** The retry that would follow `input`, or null if there is none (attempts used up, resident inactive, consent gone). Reads the store only. */
+export async function prepareCheckInRetry(deps: CallDeps, input: PlaceCallInput): Promise<PlaceCallInput | null> {
   const next = input.attempt + 1;
-  if (next >= deps.config.maxAttempts) return false;
+  if (next >= deps.config.maxAttempts) return null;
   const resident = await deps.store.getResident(input.residentId);
-  if (!resident?.active || !isCallConsentValid(resident.callConsent, input.consentRevision)) return false;
+  if (!resident?.active || !isCallConsentValid(resident.callConsent, input.consentRevision)) return null;
+  return { ...input, attempt: next };
+}
+
+/** Queues a retry made by `prepareCheckInRetry`. Calls the queue only. */
+export async function enqueuePreparedRetry(deps: CallDeps, retry: PlaceCallInput): Promise<void> {
   await deps.queue.enqueue({
-    name: buildScheduledDialId(input.residentId, input.localDate, next),
+    name: buildScheduledDialId(retry.residentId, retry.localDate, retry.attempt),
     path: PLACE_CALL_PATH,
-    body: { ...input, attempt: next } satisfies PlaceCallInput,
+    body: retry satisfies PlaceCallInput,
     scheduleAt: new Date(deps.now().getTime() + deps.config.retryDelaySec * 1000),
   });
-  return true;
 }
 
 function withoutLease(c: CallRecord): CallRecord {
@@ -415,6 +436,29 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
     streamToken = current.streamToken!;
   }
 
+  // With streaming on, the first connection attempt is reserved before anything is taken for the
+  // call, and the TwiML that carries it is only rendered if the reservation holds (ADR 0008). A
+  // placement that is tried again reuses an unadmitted first reservation instead of counting twice.
+  // The test-message mode has no stream, so it has no attempt.
+  let attemptId: string | undefined;
+  if (deps.config.voiceStreamUrl) {
+    const reservation = await reserveConnectionAttempt(deps, { residentId: r.id, callId }, { reuseUnadmitted: true });
+    if (reservation.kind !== 'reserved') {
+      // A staff call already holds the line from the request; nobody will place it now, so it fails
+      // and frees the line rather than leaving the next request to wait for the hold to expire.
+      await deps.store.updateCall(r.id, callId, (c) =>
+        c.dialLease?.token !== token
+          ? null
+          : staff
+            ? { ...withoutLease(c), status: 'failed', endedAt: deps.now().toISOString(), failure: { code: 'not_connectable', message: 'The call could not be connected', retryable: false } }
+            : withoutLease(c),
+      );
+      if (staff) await releaseSeniorLine(deps, r.id, callId);
+      return { outcome: 'skipped', reason: 'already_handled' };
+    }
+    attemptId = reservation.attemptId;
+  }
+
   // The line first: a call that cannot ring yet must take neither the gateway's trial call nor
   // money from the month. Staff calls already hold it from the request; the daily check-in takes
   // it here, and waits for a staff call that is still going rather than ringing into it.
@@ -490,7 +534,8 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
         preferredName: latest.preferredName,
         streamUrl: deps.config.voiceStreamUrl,
         streamToken,
-        afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query}`,
+        ...(attemptId ? { attemptId } : {}),
+        afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query}${attemptId ? `&attempt=${encodeURIComponent(attemptId)}` : ''}`,
         sayVoice: deps.config.sayVoice,
       }),
       statusCallbackUrl: `${deps.config.publicBaseUrl}/twilio/status?${query}`,

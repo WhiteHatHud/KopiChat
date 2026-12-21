@@ -76,8 +76,8 @@ describe('calls for a sandbox organization', () => {
     expect(out.outcome).toBe('placed');
     expect(telephony.calls.map((c) => c.to)).toEqual([TEST_FAMILY]);
     expect((await store.getCall('res-1', 'c-1'))!.emergency!.legs).toEqual([
-      { recipient: 'family', to: TEST_FAMILY, providerCallId: expect.any(String) },
-      { recipient: 'staff', to: '+6561230000', error: SANDBOX_LEG_REFUSED },
+      { recipient: 'family', to: TEST_FAMILY, attemptId: expect.any(String), outcome: 'accepted', acceptedAt: expect.any(String), outcomeAt: expect.any(String), providerCallId: expect.any(String) },
+      { recipient: 'staff', to: '+6561230000', attemptId: expect.any(String), error: SANDBOX_LEG_REFUSED },
     ]);
   });
 

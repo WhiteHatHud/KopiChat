@@ -103,6 +103,9 @@ cases/{caseId}                        Prioritised triage cases (I1–I5):
 outbox/{entryId}                      Idempotent alert delivery queue (SMS, email, voice alert, web push)
                                         - orgId, caseId, status, channel, recipient, attempts, delivery report
 
+signalClaims/{claimId}                Server-only: which case owns a signal (ADR 0008, round 8):
+                                        - claimId = sha256(orgId|residentId|source|callId|attemptId), caseId, change, outboxIds
+
 spend/{YYYY-MM}                       Atomic monthly AI spend ledger shared across telephony, analyzer, and api
 service/gateway                       Shared voice-gateway circuit breaker state (prevents dialing during outages)
 ```

@@ -1,6 +1,6 @@
 import { ANALYZE_CALL_PATH, SEND_NOTIFICATION_PATH } from '@kopichat/cloud';
-import type { FollowUp, Turn } from '@kopichat/core';
-import { NotFoundError, type StoredCase } from '@kopichat/store';
+import { createSilenceEscalation, type FollowUp, type Turn } from '@kopichat/core';
+import { buildSignalClaimId, NotFoundError, persistImpactSignals, silenceClaimFor, type StoredCase } from '@kopichat/store';
 import { describe, expect, it, vi } from 'vitest';
 import { CallReviewError } from '../src/model.js';
 import { parseReviewTaskPayload, processCallReview, sweepPendingReviews } from '../src/worker.js';
@@ -712,5 +712,124 @@ describe('answer clips from the recording', () => {
     const c = (await store.getCall('res-1', ref.callId))!;
     expect(c.analysis!.clips).toBeUndefined();
     expect(c.analysis!.answers).toHaveLength(1);
+  });
+});
+
+const NOW = new Date('2026-10-02T03:00:00.000Z');
+
+describe('the no-response backstop shares the gateway’s claim (ADR 0008, round 8)', () => {
+  const silent = (extra: Record<string, unknown> = {}) =>
+    call({
+      transcript: [TRANSCRIPT[0]!],
+      conversation: { endedBy: 'silent_after_greeting', at: '2026-10-02T02:05:00.000Z', stream: 2, noResponseEscalated: true, ...extra } as never,
+    });
+  const claimFor = (attemptId: string) => buildSignalClaimId({ orgId: 'org-1', residentId: 'res-1', source: 'silence', callId: ref.callId, attemptId });
+
+  it('applies a missing escalation under the claim for a call from before attempts (stream 2), and the gateway’s later flag replays it', async () => {
+    const { deps, store, notifications } = await setup({ calls: [silent()] });
+    await processCallReview(deps, ref);
+    const claim = await store.getSignalClaim(claimFor('s2'));
+    expect(claim).not.toBeNull();
+    const cases = await store.listCasesByResident('res-1');
+    expect(cases).toHaveLength(1);
+    expect(cases[0]!.id).toBe(claim!.caseId);
+    const sent = notifications.tasks.length;
+    expect(sent).toBeGreaterThan(0);
+    const r = (await store.getResident('res-1'))!;
+    const gateway = await persistImpactSignals(store, r, [createSilenceEscalation('res-1', 'silent_after_greeting', '2026-10-02T02:05:00.000Z')], {
+      now: NOW,
+      newId: () => 'unused',
+      appBaseUrl: 'https://app.example',
+      signalClaim: silenceClaimFor({ callId: ref.callId, attemptId: 's2' }),
+    });
+    expect(gateway.replayed).toBe(true);
+    expect(gateway.changes[0]!.caseId).toBe(cases[0]!.id);
+    expect(await store.listCasesByResident('res-1')).toHaveLength(1);
+  });
+
+  it('uses the attempt id the ending carries, and gateway and analyzer processing at once make one case', async () => {
+    const { deps, store } = await setup({ calls: [silent({ attemptId: 'att-1' })] });
+    const r = (await store.getResident('res-1'))!;
+    const gateway = persistImpactSignals(store, r, [createSilenceEscalation('res-1', 'silent_after_greeting', '2026-10-02T02:05:00.000Z')], {
+      now: NOW,
+      newId: () => 'unused',
+      appBaseUrl: 'https://app.example',
+      signalClaim: silenceClaimFor({ callId: ref.callId, attemptId: 'att-1' }),
+    });
+    await Promise.all([processCallReview(deps, ref), gateway]);
+    expect(await store.listCasesByResident('res-1')).toHaveLength(1);
+    expect(await store.getSignalClaim(claimFor('att-1'))).not.toBeNull();
+    const [c] = await store.listCasesByResident('res-1');
+    // The silence is in exactly one case, once: not merged a second time through the unkeyed path.
+    expect(c!.detections.filter((d) => d.noResponse)).toHaveLength(1);
+    expect(c!.detections).toHaveLength(1);
+    const entries = await store.listOutboxByCase(c!.id);
+    expect(new Set(entries.map((e) => e.id)).size).toBe(entries.length);
+  });
+
+  it('keeps a speech-based I1 from the same call out of the claim', async () => {
+    const { deps, store } = await setup({ calls: [call({ transcript: breathless })] });
+    await processCallReview(deps, ref);
+    const [c] = await store.listCasesByResident('res-1');
+    expect(c).toMatchObject({ rule: 'I1' });
+    expect(c!.id).toMatch(/^case-\d+$/); // made by newId: unkeyed
+    for (const a of ['legacy', 's1', 'att-1']) expect(await store.getSignalClaim(claimFor(a))).toBeNull();
+  });
+
+  const silenceOnly = (c: StoredCase) => c.detections.filter((d) => d.noResponse);
+  const speech = (callId: string) => ({ residentId: 'res-1', rule: 'I1' as const, urgency: 'emergency' as const, confidence: 0.9, summary: 'Chest pain', evidence: [{ callId, quote: 'My chest hurts' }], detectedAt: '2026-10-02T02:04:00.000Z' });
+
+  it('still applies the silence backstop when an open I1 already holds speech evidence from this call', async () => {
+    const { deps, store } = await setup({ calls: [silent({ attemptId: 'att-1' })] });
+    const r = (await store.getResident('res-1'))!;
+    await persistImpactSignals(store, r, [speech(ref.callId)], { now: NOW, newId: () => 'speech-case', appBaseUrl: 'https://app.example' });
+    await processCallReview(deps, ref);
+    expect(await store.getSignalClaim(claimFor('att-1'))).toMatchObject({ caseId: 'speech-case' });
+    const cases = await store.listCasesByResident('res-1');
+    expect(cases).toHaveLength(1);
+    expect(silenceOnly(cases[0]!)).toHaveLength(1);
+  });
+
+  it('applies the backstop on a retry after the speech I1 committed and the keyed write failed', async () => {
+    const both = call({
+      transcript: breathless,
+      conversation: { endedBy: 'stopped_responding', at: '2026-10-02T02:05:00.000Z', stream: 1, attemptId: 'att-1', noResponseEscalated: true } as never,
+    });
+    const { deps, store } = await setup({ calls: [both] });
+    const apply = store.applyKeyedSignal.bind(store);
+    let failOnce = true;
+    store.applyKeyedSignal = async (i) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('contention exhausted');
+      }
+      return apply(i);
+    };
+    await expect(processCallReview(deps, ref)).rejects.toThrow();
+    expect(await store.getSignalClaim(claimFor('att-1'))).toBeNull();
+    expect((await store.listCasesByResident('res-1')).length).toBe(1); // the speech I1 committed
+    await processCallReview(deps, ref);
+    expect(await store.getSignalClaim(claimFor('att-1'))).not.toBeNull();
+    const cases = await store.listCasesByResident('res-1');
+    expect(cases).toHaveLength(1);
+    expect(silenceOnly(cases[0]!)).toHaveLength(1);
+    expect(cases[0]!.detections.filter((d) => !d.noResponse)).toHaveLength(1); // the speech I1, once
+  });
+
+  it('dispatches a replayed pending entry under its stored attempt count', async () => {
+    const { deps, store, notifications } = await setup({ calls: [silent({ attemptId: 'att-1' })] });
+    notifications.fail = true; // the first dispatch fails
+    await processCallReview(deps, ref).catch(() => {});
+    const claim = (await store.getSignalClaim(claimFor('att-1')))!;
+    const [first] = claim.outboxIds;
+    await store.updateOutbox(first!, (e) => ({ ...e, attempts: 2 }));
+    notifications.fail = false;
+    await store.updateCall('res-1', ref.callId, (c) => ({ ...c, analysisPending: true }));
+    await processCallReview(deps, ref);
+    const names = notifications.tasks.map((t) => t.name);
+    expect(names).toContain(`outbox-${first}-a2`);
+    expect(names).not.toContain(`outbox-${first}-a0`);
+    for (const id of claim.outboxIds.slice(1)) expect(names).toContain(`outbox-${id}-a0`);
+    expect(new Set(names).size).toBe(names.length);
   });
 });
