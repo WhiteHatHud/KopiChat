@@ -216,18 +216,19 @@ describe('emergency routes', () => {
     expect((await app.inject({ method: 'POST', url: '/tasks/emergency-transfer', headers: auth, payload: IDS })).statusCode).toBe(503);
   });
 
-  it('passes the stream number in the after-stream URL to the handler', async () => {
+  it('passes the attempt id in the after-stream URL to the handler', async () => {
     const { app, store } = setup();
     await store.createResident(resident('res-1'));
     await store.createCallIfAbsent({
       id: '2026-10-02-0', residentId: 'res-1', source: 'live', status: 'in_progress', channel: 'pstn', startedAt: NOW.toISOString(),
       analysisPending: false, createdAt: NOW.toISOString(), providerCallId: 'CA1', streams: 1,
-      conversation: { endedBy: 'agent', at: NOW.toISOString(), stream: 1 },
+      connection: { attempts: 1, currentId: 'att-1', admittedId: 'att-1', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'agent', at: NOW.toISOString(), stream: 1, attemptId: 'att-1' },
     });
-    const ok = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&stream=1', { CallSid: 'CA1' }));
+    const ok = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-1', { CallSid: 'CA1' }));
     expect(ok.body).toBe('<Response><Hangup/></Response>');
-    // A stream number that is not a small integer is read as no stream number at all.
-    const junk = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&stream=abc', { CallSid: 'CA1' }));
+    // An attempt id with unsafe characters is read as no attempt id at all.
+    const junk = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=%3Cx%3E', { CallSid: 'CA1' }));
     expect(junk.body).toBe('<Response><Hangup/></Response>');
   });
 

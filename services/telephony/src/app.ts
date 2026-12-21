@@ -164,8 +164,8 @@ export function createTelephonyServer(deps: TelephonyAppDeps): FastifyInstance {
     if (!twilioParams(req, reply)) return reply;
     const ids = parseIds(req.query);
     if (!ids) return twiml(reply, '<Response><Hangup/></Response>');
-    const stream = (req.query as { stream?: string }).stream;
-    return twiml(reply, await handlePostStreamTwiml(deps, ids, stream && /^\d{1,2}$/.test(stream) ? Number(stream) : undefined));
+    const attempt = (req.query as { attempt?: string }).attempt;
+    return twiml(reply, await handlePostStreamTwiml(deps, ids, attempt && /^[\w.-]{1,128}$/.test(attempt) ? attempt : undefined));
   });
 
   app.post('/twilio/alert-response', async (req, reply) => {

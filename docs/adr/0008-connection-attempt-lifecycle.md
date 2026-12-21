@@ -1,6 +1,6 @@
 # 0008. Connection attempt lifecycle for media streams
 
-- Status: proposed (design only; owner approved the approach, implementation awaits approval of this design)
+- Status: accepted (implemented 2026-12-21)
 - Date: 2026-12-21
 - Related: ADR 0001, 0002, 0005, 0006, `services/telephony/src/bridge.ts`, `services/telephony/src/calls.ts`, `services/voice-gateway/src/session.ts`, `services/voice-gateway/src/noResponse.ts`
 - Number: 0007 is left for Workstream B (auth-failure recovery). This ADR extends 0006 sections 1 and 2.
@@ -69,11 +69,13 @@ Because the count is taken at reservation, a failed upgrade, a lost start, or a 
 
 Twilio call status callbacks are unchanged (terminal states are never overwritten; the leg callbacks of ADR 0006 section 4 already match by attempt).
 
-**Wall-clock deadline.** The wait is bounded by elapsed time, not poll count: it starts at handler entry (`deps.now()`), polls every 200 ms while `elapsed + step < 2000 ms`, and every read is raced against the time left (`withinMs`). After the deadline the handler does only: breaker read, reservation (one write), and returns. Both are single reads/writes, so the worst case is well inside Twilio's webhook timeout (15 s). `deps.sleep` and `deps.now` stay injectable for tests.
+**Wall-clock deadline.** The wait is bounded by elapsed time, with a read count as a second limit for a clock that does not move: it starts at handler entry (`deps.now()`), polls every 200 ms while the time left is at least one step, and every read is raced against the time left (`readWithin`). An attempt the gateway never admitted (`admittedId` is not its id) waits one step and reads once, so a connection that never arrived is not held for two seconds. After the deadline the handler does only: breaker read, reservation (one write), and returns. Both are single reads/writes, so the worst case is well inside Twilio's webhook timeout (15 s). `deps.sleep` and `deps.now` stay injectable for tests.
 
 ### 6. Silence alerts
 
-- The right to alert is claimed in the finish write that records the ending: if `connection.currentId === attemptId` and the reason is `silent_after_greeting` / `stopped_responding` with `silenceEscalated`, the same write sets `conversation.silenceAlertAttemptId = attemptId`. Only that committed write may call `flag()`; a superseded attempt fails the current check and never reaches it. So a superseded stream never creates a detection, case or outbox entry, and an attempt flags at most once. The claim is exact; the later `flag()` runs after commit, so a crash between the two loses the alert. That gap already exists. `analysis` picks up the marker: unchanged behaviour.
+- The right to alert is claimed in the finish write that records the ending: if `connection.currentId === attemptId` and the reason is `silent_after_greeting` / `stopped_responding` with `silenceEscalated`, the same write sets `conversation.silenceAlertAttemptId = attemptId`. Only that committed write may call `flag()`; a superseded attempt fails the current check and never reaches it. So a superseded stream never creates a detection, case or outbox entry, and an attempt flags at most once. The claim is exact; the later `flag()` runs after commit, so a crash between the two can lose the alert. That gap already exists.
+- **Backstop.** The analyzer's I4 path (`services/analyzer/src/analysis.ts`, `i4Detection`) creates the escalation when `noResponseEscalated` is set and no `noResponseCaseId` is attached to the call. A claim that was made and never flagged is therefore still picked up by analysis.
+- **Remaining duplicate risk.** If the gateway's `flag()` commits its case and the gateway crashes before attaching `noResponseCaseId`, the analyzer sees no case id and may create a second case with a different id. Neither the claim nor the derived case id can prevent that, because the analyzer does not use them. Follow-up for the owner (analyzer is outside this workstream): have `i4Detection` look for a case derived from the same call and attempt, or have the gateway attach the id in the claiming write.
 - `SilenceEscalationHandler.flag` takes an `idempotencyKey` (`callId:attemptId`). Its `newId` is derived from that key (`hash(key)` plus a counter), so two concurrent flaggers for one attempt `putCase` the same document id rather than two cases. Outbox entries are already idempotent per case, urgency, recipient, channel and address (`hashOutboxKey`), so alerts for the same case are not duplicated.
 - The attach step keeps its check, now `currentId === attemptId`.
 - Not fixed here: two different attempts of the same call both being current cannot happen (one current attempt), and the race between a daily-analysis I4 case and a gateway I1 case is untouched.
@@ -127,6 +129,14 @@ Admission and lifecycle:
 - Reconnect limits: `MAX_STREAMS` attempts total, `maxLiveSessions` unchanged.
 - Firestore re-run safety: reservation and admission closures replayed on stale then fresh snapshots.
 - Legacy after-stream URL keeps the old behaviour.
+
+## Deviations from the first design, made while implementing
+
+- The no-response case id is `silence-<hash of callId:attemptId>` (plus a counter), so an existing test that expected an injected id now matches the pattern.
+- A call from before attempts that reconnects has no `connection`; its first reservation counts from its admitted `streams`, then it carries attempt ids.
+- A repeated after-stream request for the attempt that was already replaced returns the successor's `<Connect>` (the same answer as the first request) rather than a hang-up. A request for an attempt older than that hangs up and writes nothing.
+- The gateway still refuses a start when `streams` has reached `MAX_STREAMS_PER_CALL`, in addition to the attempt check.
+- A reservation refused because the call is over or its media expired hangs up with no apology and no retry; only the cap gives the apology and retry.
 
 ## Alternatives considered
 

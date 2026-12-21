@@ -88,6 +88,8 @@ export interface CheckInTwimlInput {
   streamToken?: string;
   /** Twilio fetches this when the media stream ends; required with streamUrl. */
   afterStreamUrl?: string;
+  /** The connection attempt this `<Connect>` is (ADR 0008); the gateway only admits the current one. */
+  attemptId?: string;
   sayVoice: string;
 }
 
@@ -96,13 +98,14 @@ export interface CheckInTwimlInput {
  * with <Redirect>, so this service decides what happens next (hang up, emergency bridge, reconnect).
  */
 export function renderMediaStreamTwiml(
-  i: Required<Pick<CheckInTwimlInput, 'residentId' | 'callId' | 'streamUrl' | 'streamToken' | 'afterStreamUrl'>>,
+  i: Required<Pick<CheckInTwimlInput, 'residentId' | 'callId' | 'streamUrl' | 'streamToken' | 'afterStreamUrl'>> & Pick<CheckInTwimlInput, 'attemptId'>,
 ): string {
   return (
     `<Response><Connect><Stream url="${escapeTwimlText(i.streamUrl)}">` +
     `<Parameter name="residentId" value="${escapeTwimlText(i.residentId)}"/>` +
     `<Parameter name="callId" value="${escapeTwimlText(i.callId)}"/>` +
     `<Parameter name="streamToken" value="${escapeTwimlText(i.streamToken)}"/>` +
+    (i.attemptId ? `<Parameter name="attemptId" value="${escapeTwimlText(i.attemptId)}"/>` : '') +
     `</Stream></Connect>` +
     `<Redirect method="POST">${escapeTwimlText(i.afterStreamUrl)}</Redirect></Response>`
   );

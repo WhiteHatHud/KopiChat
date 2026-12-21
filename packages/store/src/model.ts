@@ -189,6 +189,21 @@ export interface CallRecord {
   streamToken?: string;
   /** Number of media streams opened for this call (a dropped stream is reconnected a limited number of times). */
   streams?: number;
+  /**
+   * Connection attempts (ADR 0008). Telephony reserves one before it renders each `<Connect>`, so
+   * attempts that never reach the gateway still count. Exactly one is current.
+   */
+  connection?: {
+    /** Reservations made; counted against `MAX_STREAMS` at reservation. */
+    attempts: number;
+    /** The one attempt allowed to act. */
+    currentId: string;
+    /** The attempt the gateway admitted. At most one admission per attempt. */
+    admittedId?: string;
+    /** The attempt `currentId` was reserved to follow, so a repeated request for it gets the same answer. */
+    successorOf?: string;
+    reservedAt: string;
+  };
   /** Set by the Voice Gateway when the conversation ends; tells Twilio what to do next. */
   conversation?: {
     endedBy: ConversationEnd;
@@ -198,6 +213,10 @@ export interface CallRecord {
      * is never replaced by an earlier stream's finishing late.
      */
     stream?: number;
+    /** The connection attempt (ADR 0008) whose ending this is. Decisions match on this, not on `stream`. */
+    attemptId?: string;
+    /** The attempt that holds the right to raise the no-response alert, set in the write that records its ending. */
+    silenceAlertAttemptId?: string;
     /** Issue #10: how often the checks kept the call open when the model asked to hang up. */
     endChecks?: EndChecks;
     /** Configured no-response prompts were exhausted: escalate as I1 rather than I4. */

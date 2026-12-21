@@ -4,6 +4,7 @@ import {
   isTargetAddressPermitted,
   TERMINAL_LEG_OUTCOMES,
   type CallRecord,
+  type ConversationEnd,
   type EmergencyLeg,
   type EmergencyLegOutcome,
   type Resident,
@@ -43,17 +44,83 @@ function renderSay(deps: CallDeps, text: string): string {
   return `<Say voice="${escapeTwimlText(deps.config.sayVoice)}" language="en-SG">${escapeTwimlText(text)}</Say>`;
 }
 
-/** At most about two seconds: ten reads 200 ms apart. */
-const AFTER_STREAM_POLLS = 10;
-const AFTER_STREAM_POLL_MS = 200;
+/** The wait for an admitted attempt's ending is bounded by elapsed time, not by a count of polls. */
+const AFTER_STREAM_WAIT_MS = 2000;
+const AFTER_STREAM_STEP_MS = 200;
+/** Never more reads than the budget allows, even when the clock does not move. */
+const AFTER_STREAM_MAX_READS = AFTER_STREAM_WAIT_MS / AFTER_STREAM_STEP_MS + 1;
+
+export type AttemptReservation =
+  | { kind: 'reserved'; attemptId: string; attempts: number }
+  | { kind: 'refused'; reason: 'not_live' | 'media_expired' | 'cap' }
+  | { kind: 'superseded' };
 
 /**
- * The ending of stream `n` (or a later one) is on the record. An ending with no stream number was
- * written before streams were numbered, and counts, so a mixed deployment does not wait for nothing.
+ * Reserves the connection attempt a `<Connect>` is about to be rendered for (ADR 0008). The
+ * reservation is counted at once, so an attempt that never reaches the gateway still uses one of
+ * `MAX_STREAMS`. The write may be run again by the store; every flag is reset on each run.
+ *
+ * - `after`: the attempt this one follows. A repeated request for the same predecessor gets the
+ *   attempt already reserved for it, and a request that follows an attempt already left behind is
+ *   `superseded`.
+ * - `reuseUnadmitted`: the first placement was retried; the unadmitted first reservation is reused.
  */
-function endingWritten(call: CallRecord, n: number): boolean {
-  const c = call.conversation;
-  return !!c && (c.stream === undefined || c.stream >= n);
+export async function reserveConnectionAttempt(
+  deps: CallDeps,
+  ids: CallIds,
+  opts: { after?: string; reuseUnadmitted?: boolean } = {},
+): Promise<AttemptReservation> {
+  let result: AttemptReservation = { kind: 'refused', reason: 'not_live' };
+  const attemptId = deps.newToken();
+  await deps.store.updateCall(ids.residentId, ids.callId, (c) => {
+    result = { kind: 'refused', reason: 'not_live' };
+    if (c.status !== 'scheduled' && c.status !== 'in_progress') return null;
+    if (c.mediaExpiredAt) {
+      result = { kind: 'refused', reason: 'media_expired' };
+      return null;
+    }
+    const conn = c.connection;
+    if (opts.after !== undefined && conn) {
+      if (conn.currentId !== opts.after) {
+        result = conn.successorOf === opts.after ? { kind: 'reserved', attemptId: conn.currentId, attempts: conn.attempts } : { kind: 'superseded' };
+        return null;
+      }
+    }
+    if (opts.reuseUnadmitted && conn && conn.attempts === 1 && !conn.admittedId) {
+      result = { kind: 'reserved', attemptId: conn.currentId, attempts: conn.attempts };
+      return null;
+    }
+    // A call from before attempts were counted has only its admitted streams to go by.
+    const used = conn?.attempts ?? c.streams ?? 0;
+    if (used >= MAX_STREAMS) {
+      result = { kind: 'refused', reason: 'cap' };
+      return null;
+    }
+    result = { kind: 'reserved', attemptId, attempts: used + 1 };
+    return {
+      ...c,
+      connection: {
+        attempts: used + 1,
+        currentId: attemptId,
+        ...(opts.after !== undefined ? { successorOf: opts.after } : {}),
+        reservedAt: deps.now().toISOString(),
+      },
+    };
+  });
+  return result;
+}
+
+/** A read that gives up after `ms`, so a slow store cannot hold the webhook past its deadline. */
+async function readWithin<T>(ms: number, read: Promise<T>): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const out = await Promise.race([read, new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), Math.max(1, ms))))]);
+  clearTimeout(timer);
+  return out;
+}
+
+/** The ending of this very attempt is on the record. */
+function endingOf(call: CallRecord, attemptId: string) {
+  return call.conversation?.attemptId === attemptId ? call.conversation : undefined;
 }
 
 /**
@@ -63,25 +130,59 @@ function endingWritten(call: CallRecord, n: number): boolean {
  * normal end -> hang up; gateway error or dropped stream -> reconnect (a few times), then apologize
  * and retry later.
  *
+ * `attemptId` names the connection attempt (ADR 0008) this request follows. Only that attempt's own
+ * ending decides, and the next `<Connect>` is reserved, and counted, before it is rendered. A
+ * request without one (an older URL) reads the record as it did before attempts.
+ *
  * A gateway the breaker has given up on skips the reconnections and the retry. The senior is on
  * the phone by then and has to be told something, so there is still an apology, but it no longer
  * promises a call back in a few minutes when nothing is going to call back.
  */
-export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, expectedStream?: number): Promise<string> {
+export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemptId?: string): Promise<string> {
   let call = await deps.store.getCall(ids.residentId, ids.callId);
   if (!call) return HANGUP;
-  // The URL says which stream this request follows. The gateway writes that stream's ending before
-  // it closes the socket, but Twilio can ask first, and the record may still hold the stream before's.
-  // Without a stream number (an older URL) the record is read as it is.
-  if (expectedStream !== undefined && !call.emergency && !endingWritten(call, expectedStream)) {
-    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-    for (let i = 0; i < AFTER_STREAM_POLLS; i++) {
-      await sleep(AFTER_STREAM_POLL_MS);
-      const again = await deps.store.getCall(ids.residentId, ids.callId);
-      if (!again) return HANGUP;
-      call = again;
-      if (call.emergency || endingWritten(call, expectedStream)) break;
+  // Which attempt this request is for decides whose ending counts.
+  let ended: ConversationEnd | undefined;
+  let repeated = false;
+  const conn = call.connection;
+  if (attemptId !== undefined && conn && !call.emergency) {
+    if (conn.currentId !== attemptId) {
+      // Either a repeat of the request that already reserved the next attempt, or an attempt left behind.
+      if (conn.successorOf !== attemptId) return HANGUP;
+      repeated = true;
+    } else {
+      let own = endingOf(call, attemptId);
+      if (!own) {
+        // Twilio can ask before the gateway's write lands. An attempt the gateway never admitted has
+        // nothing to wait for beyond a moment for an admission in flight.
+        const admitted = conn.admittedId === attemptId;
+        const budget = admitted ? AFTER_STREAM_WAIT_MS : AFTER_STREAM_STEP_MS;
+        const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+        const t0 = deps.now().getTime();
+        for (let i = 0; i < AFTER_STREAM_MAX_READS; i++) {
+          const left = budget - (deps.now().getTime() - t0);
+          if (left < AFTER_STREAM_STEP_MS && i > 0) break;
+          await sleep(Math.min(AFTER_STREAM_STEP_MS, Math.max(1, left)));
+          const remaining = budget - (deps.now().getTime() - t0);
+          const again = await readWithin(Math.max(1, remaining), deps.store.getCall(ids.residentId, ids.callId));
+          if (again === null) return HANGUP;
+          if (!again) break;
+          call = again;
+          own = endingOf(call, attemptId);
+          if (call.emergency || own || call.connection?.currentId !== attemptId) break;
+          if (!admitted) break;
+        }
+        // The call has moved on (a newer attempt took over, or an emergency began) while we waited.
+        if (!call.emergency && call.connection?.currentId !== attemptId) {
+          if (call.connection?.successorOf !== attemptId) return HANGUP;
+          repeated = true;
+        }
+      }
+      // No ending after the wait: Twilio only asks while the call is still live, so the stream dropped.
+      ended = own?.endedBy;
     }
+  } else if (attemptId === undefined || !conn) {
+    ended = call.conversation?.endedBy;
   }
   if (call.emergency) {
     return (
@@ -90,11 +191,8 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, expect
       `${escapeTwimlText(buildEmergencyRoomName(ids))}</Conference></Dial></Response>`
     );
   }
-  // An ending from an earlier stream is not this stream's. Twilio only asks while the call is still
-  // live, so a stream that left no ending is treated as one that dropped (reconnect if allowed).
-  const ended = expectedStream !== undefined && !endingWritten(call, expectedStream) ? undefined : call.conversation?.endedBy;
   // An intentional ending hangs up. A failure, or a stream that just closed (ADR 0006), reconnects.
-  if (ended && ended !== 'gateway_error' && ended !== 'stream_dropped') return HANGUP;
+  if (!repeated && ended && ended !== 'gateway_error' && ended !== 'stream_dropped') return HANGUP;
 
   const resident = await deps.store.getResident(ids.residentId);
   if (!resident?.active || !isCallConsentValid(resident.callConsent, call.consentRevision)) return HANGUP;
@@ -104,14 +202,19 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, expect
   // sessions and three rings a day for one senior, all of them ending in the same apology.
   const down = checkVoiceAvailability(await deps.store.getGatewayBreaker(), deps.now(), deps.config.gateway) === 'down';
 
-  if (!down && deps.config.voiceStreamUrl && call.streamToken && (call.streams ?? 0) < MAX_STREAMS) {
-    return renderMediaStreamTwiml({
-      ...ids,
-      streamUrl: deps.config.voiceStreamUrl,
-      streamToken: call.streamToken,
-      // The stream this will open takes the next slot, which is how its ending is told from the last one's.
-      afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query(ids)}&stream=${(call.streams ?? 0) + 1}`,
-    });
+  if (!down && deps.config.voiceStreamUrl && call.streamToken) {
+    const reservation = await reserveConnectionAttempt(deps, ids, attemptId !== undefined && conn ? { after: attemptId } : {});
+    if (reservation.kind === 'reserved') {
+      return renderMediaStreamTwiml({
+        ...ids,
+        streamUrl: deps.config.voiceStreamUrl,
+        streamToken: call.streamToken,
+        attemptId: reservation.attemptId,
+        afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query(ids)}&attempt=${encodeURIComponent(reservation.attemptId)}`,
+      });
+    }
+    // A call that is over, or whose media is gone, is not reconnected and not apologised to.
+    if (reservation.kind === 'superseded' || reservation.reason !== 'cap') return HANGUP;
   }
 
   // Only the daily check-in has a next attempt. A staff-requested call is not retried, so it must

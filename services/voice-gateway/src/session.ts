@@ -148,6 +148,16 @@ export const MAX_STREAMS_PER_CALL = 3;
 /** A stream is only for a call that is still being placed or is live (ADR 0006). */
 const LIVE_CALL_STATUSES: ReadonlySet<CallStatus> = new Set(['scheduled', 'in_progress']);
 
+/**
+ * Whether this stream is the connection attempt the call allows (ADR 0008). A call with a
+ * `connection` admits only its current attempt, once. A call from before attempts has none, and
+ * only a stream that names none is admitted to it.
+ */
+function attemptAdmissible(c: CallRecord, attemptId: string | undefined): boolean {
+  if (!c.connection) return attemptId === undefined;
+  return attemptId !== undefined && c.connection.currentId === attemptId && c.connection.admittedId !== attemptId;
+}
+
 /** Totals across the call's media streams; absent while no check has ever held a call open. */
 function addEndChecks(before: EndChecks | undefined, now: EndChecks): EndChecks | undefined {
   const sum = {
@@ -174,6 +184,8 @@ export class VoiceCallSession {
   private streamNo = 1;
   /** A stream slot was taken for this socket, so ending it must be recorded even before it is active. */
   private slotTaken = false;
+  /** The connection attempt this socket answers (ADR 0008); absent for a call from before attempts. */
+  private attemptId?: string;
   /** One `start` per socket: set as soon as one arrives, so a second cannot begin admission too. */
   private startSeen = false;
   /** How the socket ended before its start was admitted (a Twilio stop is not a drop), for the record once it is. */
@@ -307,6 +319,7 @@ export class VoiceCallSession {
     const callId = typeof p.callId === 'string' ? p.callId : '';
     this.streamSid = start.streamSid ?? msg.streamSid ?? '';
     const callSid = typeof start.callSid === 'string' ? start.callSid : '';
+    const attemptId = typeof p.attemptId === 'string' && p.attemptId ? p.attemptId : undefined;
 
     const [call, resident] = residentId && callId
       ? await Promise.all([this.deps.store.getCall(residentId, callId), this.deps.store.getResident(residentId)])
@@ -315,6 +328,7 @@ export class VoiceCallSession {
     if (this.state !== 'waiting') return;
     if (
       !call ||
+      !attemptAdmissible(call, attemptId) ||
       !LIVE_CALL_STATUSES.has(call.status) ||
       (call.streams ?? 0) >= MAX_STREAMS_PER_CALL ||
       call.mediaExpiredAt ||
@@ -345,6 +359,7 @@ export class VoiceCallSession {
       // Everything the first read decided is decided again on the current record: the status
       // webhook may have bound a Twilio id, or the token or media state may have changed since.
       if (
+        !attemptAdmissible(c, attemptId) ||
         !LIVE_CALL_STATUSES.has(c.status) ||
         (c.streams ?? 0) >= MAX_STREAMS_PER_CALL ||
         c.mediaExpiredAt ||
@@ -357,6 +372,7 @@ export class VoiceCallSession {
       return {
         ...c,
         streams: (c.streams ?? 0) + 1,
+        ...(c.connection ? { connection: { ...c.connection, admittedId: attemptId! } } : {}),
         ...(!c.providerCallId ? { providerCallId: callSid } : {}),
       };
     });
@@ -368,6 +384,7 @@ export class VoiceCallSession {
       return;
     }
     this.streamNo = updated.streams ?? 1;
+    this.attemptId = attemptId;
     // From here the call has used a stream, so however this one ends has to be written down.
     this.slotTaken = true;
     if (this.state !== 'waiting') {
@@ -940,13 +957,21 @@ export class VoiceCallSession {
    * The socket ended after its slot was taken but before the stream was active. The ending is
    * written for this stream's slot, replacing an earlier stream's ending and never a later one's.
    */
+  /**
+   * This stream no longer speaks for the call: a newer attempt has been reserved (or, for a call
+   * from before attempts, a later stream has already ended). Decided on the record being written.
+   */
+  private supersededOn(c: CallRecord): boolean {
+    return c.connection ? c.connection.currentId !== this.attemptId : (c.conversation?.stream ?? 0) > this.streamNo;
+  }
+
   private async recordEndBeforeStart(residentId: string, callId: string): Promise<void> {
     const stream = this.streamNo;
     try {
       await this.deps.store.updateCall(residentId, callId, (c) =>
-        (c.conversation?.stream ?? 0) >= stream
+        (c.connection ? this.supersededOn(c) || c.conversation?.attemptId === this.attemptId : (c.conversation?.stream ?? 0) >= stream)
           ? null
-          : { ...c, conversation: { endedBy: this.earlyEnd ?? 'stream_dropped', at: new Date().toISOString(), stream } },
+          : { ...c, conversation: { endedBy: this.earlyEnd ?? 'stream_dropped', at: new Date().toISOString(), stream, ...(this.attemptId ? { attemptId: this.attemptId } : {}) } },
       );
     } catch (err) {
       this.deps.log.error({ residentId, callId, err: (err as Error).message }, 'failed to record a stream that ended while starting');
@@ -980,16 +1005,26 @@ export class VoiceCallSession {
     const at = new Date().toISOString();
     const transcript = [...this.previousTurns, ...this.transcript()];
     let saved = false;
+    let raiseAlert = false;
     try {
       const org = this.resident ? await this.deps.store.getOrganization(this.resident.orgId) : null;
       let stale = false;
+      let claimed = false;
+      const silenceReason = this.silenceEscalated && !!this.resident && !!this.deps.noResponse && (reason === 'silent_after_greeting' || reason === 'stopped_responding');
+      const alertKey = this.attemptId ?? `s${this.streamNo}`;
       const updated = await this.deps.store.updateCall(ids.residentId, ids.callId, (c): CallRecord | null => {
-        // Decided on the current record before anything is written: a later stream has already
-        // ended, so this stream's late finish writes nothing to the conversation, transcript or analysis flag.
-        stale = (c.conversation?.stream ?? 0) > this.streamNo;
+        // Decided on the current record before anything is written: a newer attempt has been
+        // reserved, so this stream's late finish writes nothing to the conversation, transcript or
+        // analysis flag, and may not raise an alert.
+        stale = this.supersededOn(c);
+        claimed = false;
         if (stale) return null;
         const checks = addEndChecks(c.conversation?.endChecks, this.endChecks);
         const keep = !checkCallMediaExpiry(c, org?.callMediaRetention, new Date(at)).expired;
+        // The right to raise the alert is claimed in the write that records this ending, so only the
+        // attempt whose ending is committed can raise it, and only once.
+        const alert = keep && silenceReason && c.conversation?.silenceAlertAttemptId !== alertKey;
+        claimed = alert;
         return {
           ...c,
           ...(keep ? { transcript } : {}),
@@ -997,22 +1032,25 @@ export class VoiceCallSession {
             endedBy: reason,
             at,
             stream: this.streamNo,
+            ...(this.attemptId ? { attemptId: this.attemptId } : {}),
             ...(checks ? { endChecks: checks } : {}),
+            ...(alert ? { silenceAlertAttemptId: alertKey } : {}),
             ...(this.silenceEscalated && (reason === 'silent_after_greeting' || reason === 'stopped_responding') ? { noResponseEscalated: true } : {}),
           },
           analysisPending: keep,
         };
       });
       saved = !stale && updated.analysisPending;
+      raiseAlert = claimed;
     } catch (err) {
       this.deps.log.error({ ...ids, err: (err as Error).message }, 'failed to save transcript');
     }
-    if (saved && this.silenceEscalated && this.resident && this.deps.noResponse && (reason === 'silent_after_greeting' || reason === 'stopped_responding')) {
+    if (saved && raiseAlert && this.resident && this.deps.noResponse && (reason === 'silent_after_greeting' || reason === 'stopped_responding')) {
       try {
-        const noResponseCaseId = await this.deps.noResponse.flag({ resident: this.resident, kind: reason, at });
+        const noResponseCaseId = await this.deps.noResponse.flag({ resident: this.resident, kind: reason, at, idempotencyKey: `${ids.callId}:${this.attemptId ?? `s${this.streamNo}`}` });
         // Attached only while this stream's ending is still the latest.
         await this.deps.store.updateCall(ids.residentId, ids.callId, (c) =>
-          (c.conversation?.stream ?? 0) > this.streamNo ? null : { ...c, conversation: { ...c.conversation!, noResponseCaseId } },
+          this.supersededOn(c) ? null : { ...c, conversation: { ...c.conversation!, noResponseCaseId } },
         );
       } catch (err) {
         // The saved escalation marker lets post-call analysis make the flag if this write failed.

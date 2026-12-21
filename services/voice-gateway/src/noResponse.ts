@@ -1,11 +1,17 @@
 import { enqueueAlertDispatches, type TaskQueue } from '@kopichat/cloud';
 import { createSilenceEscalation, type SilencePattern } from '@kopichat/core';
+import { createHash } from 'node:crypto';
 import { persistImpactSignals, type Resident, type Store } from '@kopichat/store';
 
 export interface SilenceEscalationInput {
   resident: Resident;
   kind: SilencePattern;
   at: string;
+  /**
+   * One alert per call attempt (ADR 0008): the ids this makes are derived from it, so two callers
+   * with the same key write the same case rather than two. Without one, `newId` is used.
+   */
+  idempotencyKey?: string;
 }
 
 export interface SilenceEscalator {
@@ -25,7 +31,7 @@ export class SilenceEscalationHandler implements SilenceEscalator {
       store,
       input.resident,
       [createSilenceEscalation(input.resident.id, input.kind, input.at)],
-      { now: new Date(input.at), appBaseUrl, newId },
+      { now: new Date(input.at), appBaseUrl, newId: input.idempotencyKey ? derivedIds(input.idempotencyKey) : newId },
     );
     const caseId = changes[0]!.caseId;
     if (notifications) {
@@ -34,4 +40,11 @@ export class SilenceEscalationHandler implements SilenceEscalator {
     }
     return caseId;
   }
+}
+
+/** Ids that are the same for the same key, in the same order, so a repeated call writes the same documents. */
+function derivedIds(key: string): () => string {
+  const base = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  let n = 0;
+  return () => `silence-${base}${n++ ? `-${n - 1}` : ''}`;
 }

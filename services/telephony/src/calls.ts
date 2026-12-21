@@ -28,6 +28,7 @@ import {
 import { PLACE_CALL_PATH, type TaskQueue } from '@kopichat/cloud';
 import type { TelephonyConfig } from './config.js';
 import { renderCheckInTwiml, TelephonyError, type TelephonyProvider } from './twilio.js';
+import { reserveConnectionAttempt } from './bridge.js';
 
 export interface CallDeps {
   /** Waits between reads when a stream's ending has not been written yet. Overridable for tests. */
@@ -482,6 +483,11 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
 
   const query = `residentId=${encodeURIComponent(r.id)}&callId=${encodeURIComponent(callId)}`;
 
+  // The first connection attempt is reserved before the TwiML that carries it exists (ADR 0008). A
+  // placement that is tried again reuses an unadmitted first reservation instead of counting twice.
+  const reservation = await reserveConnectionAttempt(deps, { residentId: r.id, callId }, { reuseUnadmitted: true });
+  const attemptId = reservation.kind === 'reserved' ? reservation.attemptId : undefined;
+
   try {
     const { providerCallId } = await deps.telephony.placeCall({
       to: latest.phone,
@@ -492,7 +498,8 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
         preferredName: latest.preferredName,
         streamUrl: deps.config.voiceStreamUrl,
         streamToken,
-        afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query}&stream=1`,
+        ...(attemptId ? { attemptId } : {}),
+        afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query}${attemptId ? `&attempt=${encodeURIComponent(attemptId)}` : ''}`,
         sayVoice: deps.config.sayVoice,
       }),
       statusCallbackUrl: `${deps.config.publicBaseUrl}/twilio/status?${query}`,

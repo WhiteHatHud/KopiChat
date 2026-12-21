@@ -36,7 +36,7 @@ Twilio documents that Media Streams handshakes carry `X-Twilio-Signature`. It do
 See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `packages/core/src/missedCheckIn.ts`, `services/voice-gateway/src/session.ts`, `services/telephony/src/bridge.ts`, `services/telephony/src/app.ts`. Everything else is tests and docs.
 
 ## Tests
-- Baseline: 1477 passed, 36 skipped. Final: 1570 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
+- Baseline: 1477 passed, 36 skipped. Final: 1595 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
 - Retry safety: the stream slot and the leg status result reset their flags at the top of the store callback, because a Firestore transaction can run it more than once (`firestore.ts:88`). A test replays the callback on a stale then a fresh snapshot. Pressing 1 waits at most one second for its record to be written, so tracking cannot delay the bridge; a test with a write that never completes pins this.
 - New files: `services/voice-gateway/test/streamEnd.test.ts` (A1, A2, A3, A4), `services/telephony/test/emergencyLegs.test.ts` (A5), `services/telephony/test/voiceContract.test.ts` (A8).
 - Extended: `services/telephony/test/bridge.test.ts` (A4 reconnect and breaker, A6, A7), `packages/core/test/missedCheckIn.test.ts` (A4).
@@ -65,6 +65,13 @@ See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `pac
 - Blocker 1 (after-stream not bound to a stream): the URL telephony renders carries `&stream=N` (signed by Twilio with the rest of the URL); `handlePostStreamTwiml(deps, ids, N)` uses only an ending with `stream >= N`, polls up to ten times 200 ms apart when it is missing (`deps.sleep` injectable), then treats a missing ending as a drop. Older URLs and endings without `stream` keep the old behaviour. Failing first: stamped URL, wait-then-use, never-arrives reconnect, initial URL.
 - Blocker 2 (stale finish): staleness is decided inside the store write before anything is written; a stale finish changes no conversation field, transcript or `analysisPending`, requests no analysis and makes no no-response case; the case id is attached only while no later stream has ended. Its own recording (named `-sN.wav`) and the breaker report are still done. Failing first: both late-finish tests.
 - Left as it is: if a no-response case was made and a newer stream then ended, the case exists but is not attached to the call.
+
+## Round 4: connection attempt lifecycle (ADR 0008, implemented)
+- Telephony reserves and counts a connection attempt (`call.connection`) before every `<Connect>`, initial and reconnect; the id travels as a `<Stream>` parameter (`attemptId`) and in the signed after-stream URL (`attempt=`). The unreleased `&stream=N` is removed.
+- Gateway admits only the current attempt, once. A finish by an attempt that is no longer current writes nothing and raises no alert. The right to raise the silence alert is claimed in the write that records the ending. The case id is derived from call and attempt.
+- After-stream decides only from its own attempt's ending, waits within an elapsed-time deadline (one step for an attempt the gateway never admitted), and counts every connection toward `MAX_STREAMS`, so a connection that never arrives ends in the apology and retry.
+- Failing first (against 3383e3e): the loop reproduction (five connects, no apology), the cross-talk reproduction, and the superseded-finish reproduction (the older stream overwrote the conversation).
+- Follow-ups for the owner: analyzer I4 duplicate-case risk (ADR 0008, silence alerts); `services/api` and `apps/web` treat `completed` as reached and have no `stream_dropped` wording (Workstream C).
 
 ## Known limitations and deferred
 - A transfer task that dies after Twilio accepted a call and before the call id is written can still ring that leg twice. Delivery stays at-least-once. `placeCall` timeout reconciliation remains deferred.

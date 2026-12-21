@@ -2,6 +2,7 @@ import type { CallRecord } from '@kopichat/store';
 import { classifyMissedAttempt } from '@kopichat/core';
 import { describe, expect, it, vi } from 'vitest';
 import { VoiceCallSession } from '../src/session.js';
+import { SilenceEscalationHandler } from '../src/noResponse.js';
 import { FakeSocket, IDS, setup, startMessage, tick } from './fixtures.js';
 
 const calls = (ctx: Awaited<ReturnType<typeof setup>>) => ctx.store.getCall(IDS.residentId, IDS.callId) as Promise<CallRecord>;
@@ -276,14 +277,20 @@ describe('A4: why a stream ended (ADR 0006)', () => {
     });
 
     it('records this stream as dropped when a reconnect closes during the slot write, without keeping the earlier stream’s ending', async () => {
-      const ctx = await setup({ call: { streams: 1, conversation: { endedBy: 'gateway_error', at: '2026-10-02T01:05:00.000Z', stream: 1 } } });
+      const ctx = await setup({
+        call: {
+          streams: 1,
+          connection: { attempts: 2, currentId: 'att-2', successorOf: 'att-1', admittedId: 'att-1', reservedAt: '2026-10-02T01:05:00.000Z' },
+          conversation: { endedBy: 'gateway_error', at: '2026-10-02T01:05:00.000Z', stream: 1, attemptId: 'att-1' },
+        },
+      });
       const slot = holdSlotWrite(ctx);
-      const starting = ctx.session.onMessage(startMessage());
+      const starting = ctx.session.onMessage(startMessage({ attemptId: 'att-2' }));
       await slot.ready();
       const closing = ctx.session.onSocketClosed();
       slot.release();
       await Promise.all([starting, closing]);
-      await vi.waitFor(async () => expect((await calls(ctx)).conversation).toMatchObject({ endedBy: 'stream_dropped', stream: 2 }));
+      await vi.waitFor(async () => expect((await calls(ctx)).conversation).toMatchObject({ endedBy: 'stream_dropped', stream: 2, attemptId: 'att-2' }));
       expect((await calls(ctx)).streams).toBe(2);
     });
 
@@ -304,7 +311,8 @@ describe('A4: why a stream ended (ADR 0006)', () => {
       streams: 2,
       transcript: [{ speaker: 'agent' as const, text: 'newer stream words', startMs: 0, endMs: 900 }],
       analysisPending: true,
-      conversation: { endedBy: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', stream: 2, noResponseEscalated: true, noResponseCaseId: 'newer-case' },
+      connection: { attempts: 2, currentId: 'att-2', successorOf: 'att-1', admittedId: 'att-2', reservedAt: '2026-10-02T01:08:00.000Z' },
+      conversation: { endedBy: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', stream: 2, attemptId: 'att-2', noResponseEscalated: true, noResponseCaseId: 'newer-case' },
     };
 
     it('does not let a late finish from an older stream change anything a newer stream wrote', async () => {
@@ -339,10 +347,15 @@ describe('A4: why a stream ended (ADR 0006)', () => {
       const finishing = ctx.session.finish('silent_after_greeting');
       await vi.waitFor(async () => expect((await calls(ctx)).conversation?.endedBy).toBe('silent_after_greeting'));
       // A newer stream ends while the case is being made.
-      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, streams: 2, conversation: { endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2 } }));
+      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({
+        ...c,
+        streams: 2,
+        connection: { attempts: 2, currentId: 'att-2', successorOf: 'att-1', admittedId: 'att-2', reservedAt: '2026-10-02T01:08:00.000Z' },
+        conversation: { endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2, attemptId: 'att-2' },
+      }));
       release();
       await finishing;
-      expect((await calls(ctx)).conversation).toEqual({ endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2 });
+      expect((await calls(ctx)).conversation).toEqual({ endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2, attemptId: 'att-2' });
     });
 
     it('takes only one start per socket', async () => {
@@ -372,9 +385,9 @@ describe('A4: why a stream ended (ADR 0006)', () => {
 describe('A3: telephony TwiML and the gateway agree on the start parameters', () => {
   it('starts a stream from the exact parameter names the TwiML carries', async () => {
     const { renderMediaStreamTwiml } = await import('../../telephony/src/twilio.js');
-    const xml = renderMediaStreamTwiml({ ...IDS, streamUrl: 'wss://gw.example/twilio/stream', streamToken: 'stream-secret', afterStreamUrl: 'https://t.example/twilio/after-stream' });
+    const xml = renderMediaStreamTwiml({ ...IDS, streamUrl: 'wss://gw.example/twilio/stream', streamToken: 'stream-secret', attemptId: 'att-1', afterStreamUrl: 'https://t.example/twilio/after-stream' });
     const customParameters = Object.fromEntries([...xml.matchAll(/<Parameter name="([^"]+)" value="([^"]*)"\/>/g)].map((m) => [m[1]!, m[2]!]));
-    expect(Object.keys(customParameters).sort()).toEqual(['callId', 'residentId', 'streamToken']);
+    expect(Object.keys(customParameters).sort()).toEqual(['attemptId', 'callId', 'residentId', 'streamToken']);
 
     const ctx = await setup();
     await ctx.session.onMessage(
@@ -385,3 +398,125 @@ describe('A3: telephony TwiML and the gateway agree on the start parameters', ()
   });
 });
 
+
+describe('ADR 0008 blocker 2: a superseded stream raises no alert', () => {
+  it('a first stream that finishes after a second attempt was reserved flags nothing and writes nothing', async () => {
+    const ctx = await setup();
+    const analysis = { request: vi.fn(async () => {}) };
+    const noResponse = { flag: vi.fn(async () => 'stale-case') };
+    Object.assign(ctx.deps, { analysis, noResponse });
+    await ctx.session.onMessage(startMessage());
+    ctx.live.last.h.inputTranscript('first stream words');
+    (ctx.session as unknown as { silenceEscalated: boolean }).silenceEscalated = true;
+
+    // The after-stream webhook timed out: telephony reserved a second attempt and its stream is talking.
+    await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, connection: { ...c.connection!, attempts: 2, currentId: 'att-2', successorOf: 'att-1' } }));
+    const second = new VoiceCallSession(ctx.deps, new FakeSocket());
+    await second.onMessage(startMessage({ attemptId: 'att-2' }));
+    expect(second.currentState).toBe('active');
+    const before = await calls(ctx);
+
+    await ctx.session.finish('silent_after_greeting');
+    const after = await calls(ctx);
+    expect(after.conversation).toEqual(before.conversation);
+    expect(after.transcript).toEqual(before.transcript);
+    expect(after.analysisPending).toBe(before.analysisPending);
+    expect(noResponse.flag).not.toHaveBeenCalled();
+    expect(analysis.request).not.toHaveBeenCalled();
+    expect(await ctx.store.listCasesByResident(IDS.residentId)).toEqual([]);
+  });
+});
+
+describe('ADR 0008: admission by attempt', () => {
+  it('admits the current attempt once: a duplicate start for the same attempt is refused', async () => {
+    const ctx = await setup();
+    const second = new VoiceCallSession(ctx.deps, new FakeSocket());
+    await ctx.session.onMessage(startMessage());
+    await second.onMessage(startMessage());
+    expect(ctx.session.currentState).toBe('active');
+    expect(second.currentState).toBe('done');
+    expect((await calls(ctx)).connection?.admittedId).toBe('att-1');
+    expect((await calls(ctx)).streams).toBe(1);
+  });
+
+  it('refuses a start for an attempt that is not the current one', async () => {
+    const ctx = await setup({ call: { connection: { attempts: 2, currentId: 'att-2', successorOf: 'att-1', reservedAt: '2026-10-02T01:00:00.000Z' } } });
+    await ctx.session.onMessage(startMessage({ attemptId: 'att-1' }));
+    expect(ctx.socket.closed).toBe(true);
+    expect(ctx.live.sessions).toEqual([]);
+    expect((await calls(ctx)).streams).toBeUndefined();
+  });
+
+  it('refuses a start with no attempt id on a call that has attempts', async () => {
+    const ctx = await setup();
+    await ctx.session.onMessage(startMessage({ attemptId: '' }));
+    expect(ctx.live.sessions).toEqual([]);
+  });
+
+  it('still admits a start with no attempt id on a call from before attempts, and refuses one that names an attempt', async () => {
+    const legacy = await setup({ call: { connection: undefined } });
+    await legacy.session.onMessage(startMessage({ attemptId: '' }));
+    expect(legacy.session.currentState).toBe('active');
+    const mixed = await setup({ call: { connection: undefined } });
+    await mixed.session.onMessage(startMessage());
+    expect(mixed.live.sessions).toEqual([]);
+  });
+
+  it('refuses a start whose attempt was replaced after the first read', async () => {
+    const ctx = await setup();
+    const getResident = ctx.store.getResident.bind(ctx.store);
+    ctx.store.getResident = async (id) => {
+      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, connection: { ...c.connection!, attempts: 2, currentId: 'att-2', successorOf: 'att-1' } }));
+      return getResident(id);
+    };
+    await ctx.session.onMessage(startMessage());
+    expect(ctx.live.sessions).toEqual([]);
+    expect((await calls(ctx)).streams).toBeUndefined();
+  });
+
+  it('records the ending against its attempt, and a legacy call against its stream', async () => {
+    const ctx = await setup();
+    await ctx.session.onMessage(startMessage());
+    await ctx.session.onMessage(JSON.stringify({ event: 'stop' }));
+    expect((await calls(ctx)).conversation).toMatchObject({ endedBy: 'resident', attemptId: 'att-1', stream: 1 });
+  });
+});
+
+describe('ADR 0008: the no-response alert', () => {
+  const handler = (ctx: Awaited<ReturnType<typeof setup>>) => new SilenceEscalationHandler({ store: ctx.store, appBaseUrl: 'https://app.example', newId: () => 'unused' });
+  const escalate = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+    Object.assign(ctx.deps, { noResponse: handler(ctx) });
+    await ctx.session.onMessage(startMessage());
+    (ctx.session as unknown as { silenceEscalated: boolean }).silenceEscalated = true;
+    await ctx.session.finish('silent_after_greeting');
+  };
+
+  it('raises exactly one case and one set of alerts for a genuine silence on the current attempt', async () => {
+    const ctx = await setup();
+    await escalate(ctx);
+    const cases = await ctx.store.listCasesByResident(IDS.residentId);
+    expect(cases).toHaveLength(1);
+    const outbox = await ctx.store.listOutboxByCase(cases[0]!.id);
+    expect(outbox.length).toBeGreaterThan(0);
+    expect(new Set(outbox.map((e) => e.id)).size).toBe(outbox.length);
+    expect((await calls(ctx)).conversation).toMatchObject({ silenceAlertAttemptId: 'att-1', noResponseCaseId: cases[0]!.id });
+    // A second finish for the same socket does nothing.
+    await ctx.session.finish('silent_after_greeting');
+    expect(await ctx.store.listCasesByResident(IDS.residentId)).toHaveLength(1);
+  });
+
+  it('writes one case when the same attempt’s alert is raised twice at once', async () => {
+    const ctx = await setup();
+    const h = handler(ctx);
+    const input = { resident: (await ctx.store.getResident(IDS.residentId))!, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', idempotencyKey: `${IDS.callId}:att-1` };
+    const [a, b] = await Promise.all([h.flag(input), h.flag(input)]);
+    expect(a).toBe(b);
+    expect(await ctx.store.listCasesByResident(IDS.residentId)).toHaveLength(1);
+  });
+
+  it('does not claim the alert again when the ending already holds it', async () => {
+    const ctx = await setup({ call: { conversation: { endedBy: 'silent_after_greeting', at: '2026-10-02T01:08:00.000Z', stream: 1, attemptId: 'att-1', silenceAlertAttemptId: 'att-1' } } });
+    await escalate(ctx);
+    expect(await ctx.store.listCasesByResident(IDS.residentId)).toEqual([]);
+  });
+});
