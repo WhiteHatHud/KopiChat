@@ -25,11 +25,25 @@ describe('notifier app', () => {
 
   it('rejects task calls without a valid OIDC token', async () => {
     const { app: a, sms } = await app();
-    for (const url of ['/tasks/send', '/tasks/sweep']) {
+    for (const url of ['/tasks/send', '/tasks/sweep', '/tasks/auth-recovery/review', '/tasks/auth-recovery/apply']) {
       const res = await a.inject({ method: 'POST', url, payload: { outboxId: e.id }, headers: { authorization: 'Bearer bad' } });
       expect(res.statusCode).toBe(403);
     }
     expect(sms.sent).toHaveLength(0);
+  });
+
+  it('validates recovery request bodies and applies confirmed ids', async () => {
+    const failedEntry = entry({ status: 'failed', urgency: 'watch', lastError: { code: 'provider_auth', message: 'auth', retryable: false } });
+    const { app: a, store } = await app();
+    await store.updateOutbox(failedEntry.id, () => failedEntry);
+    const review = await a.inject({ url: '/tasks/auth-recovery/review', headers: auth });
+    expect(review.statusCode).toBe(200);
+    expect(review.json().entries[0].id).toBe(failedEntry.id);
+    expect((await a.inject({ method: 'POST', url: '/tasks/auth-recovery/apply', headers: auth, payload: { confirmedIds: 'bad' } })).statusCode).toBe(400);
+    expect((await a.inject({ method: 'POST', url: '/tasks/auth-recovery/apply', headers: auth, payload: { confirmedIds: [failedEntry.id], emergencyConfirmedIds: [1] } })).statusCode).toBe(400);
+    const applied = await a.inject({ method: 'POST', url: '/tasks/auth-recovery/apply', headers: auth, payload: { confirmedIds: [failedEntry.id] } });
+    expect(applied.statusCode).toBe(200);
+    expect((await store.getOutbox(failedEntry.id))?.status).toBe('pending');
   });
 
   it('sends a notification', async () => {

@@ -115,6 +115,11 @@ describe('TwilioVoiceAlert', () => {
     expect(body.get('StatusCallback')).toBe(`https://telephony.test/twilio/delivery-status?outboxId=${e.id}`);
     expect(body.get('StatusCallbackMethod')).toBe('POST');
   });
+
+  it.each([401, 403])('classifies HTTP %i as provider_auth', async (status) => {
+    const voice = new TwilioVoiceAlert({ ...twilio, from: '+6591230006', sayVoice: 'Google.en-US-Neural2-F' }, fetchReturning(status, { code: 20003 }));
+    expect(await rejection(voice.send(entry({ channel: 'voice' })))).toMatchObject({ retryable: false, code: 'provider_auth' });
+  });
 });
 
 describe('SendGridEmail', () => {
@@ -144,9 +149,9 @@ describe('SendGridEmail', () => {
     const e = { ...mail, subject: 'hello\r\nBcc: victim@example.sg', body: '<literal>\nhttps://example.test' };
     await email(f).send(e);
     const parsed = JSON.parse(f.mock.calls[0]![1]!.body as string);
-    expect(parsed.subject).toBe(e.subject);
+    expect(parsed.subject).toBe('hello Bcc: victim@example.sg');
+    expect(parsed.subject).not.toMatch(/[\r\n]/);
     expect(parsed.content).toEqual([{ type: 'text/plain', value: e.body }]);
-    expect(f.mock.calls[0]![1]!.body).not.toContain('"Bcc":');
   });
 
   it('classifies errors', async () => {

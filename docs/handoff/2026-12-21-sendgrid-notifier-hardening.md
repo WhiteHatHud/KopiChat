@@ -28,10 +28,11 @@
 - Subject CR/LF reproduction test passed: JSON request encoding kept the subject as text; no sanitization was needed.
 - B8 reproduction test passed after correcting setup to first persist a delivered callback; mismatch and backward-state updates leave the receipt unchanged.
 - Independent review remains outstanding.
+- Follow-up review fixes: enqueue failures return a distinct `enqueueFailed` bucket and are logged with outbox id only; recovery preserves attempts to avoid Cloud Tasks name collisions; review results report truncation; auth-failure filtering precedes case/resident lookups; routes validate arrays and cap confirmed ids at 200; SendGrid subjects remove CR/LF; Twilio voice auth classification, sender-only config, and family content assertions are covered.
 
 ## Next steps
 
-1. Obtain independent review for B1–B4 and B8.
+1. Verify whether further D4 coverage is needed for each consent-withdrawal minimal message variant; current new core assertions pin family push, voice, and transcript exclusion, while worker tests pin withdrawn-sharing SMS.
 2. Commit the current changes from the orchestrator's writable Git environment.
 
 ## Resume

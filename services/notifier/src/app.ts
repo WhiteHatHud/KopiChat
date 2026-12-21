@@ -57,12 +57,14 @@ export function createNotifierServer(deps: NotifierAppDeps): FastifyInstance {
   app.get('/tasks/auth-recovery/review', async () => reviewAuthFailedOutboxRecovery(deps, deps.config.authRecoveryMaxAgeMin));
   app.post('/tasks/auth-recovery/apply', async (req, reply) => {
     const body = req.body as { confirmedIds?: unknown; emergencyConfirmedIds?: unknown; staleOverrideIds?: unknown } | undefined;
-    if (!Array.isArray(body?.confirmedIds) || body.confirmedIds.some((id) => typeof id !== 'string')) return reply.status(400).send({ error: 'confirmedIds must be an array of ids' });
-    const strings = (x: unknown) => Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [];
-    return applyAuthFailedOutboxRecovery(deps, body.confirmedIds as string[], {
+    const isStrings = (x: unknown) => Array.isArray(x) && x.every((v) => typeof v === 'string');
+    if (!isStrings(body?.confirmedIds) || body!.confirmedIds!.length > 200 || (body.emergencyConfirmedIds !== undefined && !isStrings(body.emergencyConfirmedIds)) || (body.staleOverrideIds !== undefined && !isStrings(body.staleOverrideIds))) return reply.status(400).send({ error: 'recovery ids must be string arrays of at most 200 ids' });
+    const result = await applyAuthFailedOutboxRecovery(deps, body!.confirmedIds as string[], {
       maxAgeMinutes: deps.config.authRecoveryMaxAgeMin,
-      emergencyConfirmedIds: strings(body.emergencyConfirmedIds), staleOverrideIds: strings(body.staleOverrideIds),
+      emergencyConfirmedIds: body.emergencyConfirmedIds as string[] | undefined, staleOverrideIds: body.staleOverrideIds as string[] | undefined,
     });
+    for (const id of result.enqueueFailed) req.log.error({ outboxId: id }, 'auth recovery task enqueue failed; stale sweep will retry');
+    return result;
   });
 
   return app;

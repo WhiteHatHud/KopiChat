@@ -38,6 +38,7 @@ describe('parseNotifierConfig', () => {
 
   it('enables email when both the key and the sender are set', () => {
     expect(parseNotifierConfig({ ...base, SENDGRID_API_KEY: 'k' }).email).toBeUndefined();
+    expect(parseNotifierConfig({ ...base, EMAIL_FROM: 'alerts@example.sg' }).email).toBeUndefined();
     expect(parseNotifierConfig({ ...base, SENDGRID_API_KEY: 'k', EMAIL_FROM: 'alerts@example.sg' }).email).toEqual({
       apiKey: 'k',
       from: 'alerts@example.sg',

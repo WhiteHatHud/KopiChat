@@ -1,7 +1,6 @@
 import { applyDeliveryStatusUpdate } from '@kopichat/store';
 import { describe, expect, it, vi } from 'vitest';
-import { DeliveryError } from '../src/channels.js';
-import { SendGridEmail, TwilioSms } from '../src/channels.js';
+import { DeliveryError, SendGridEmail, TwilioSms } from '../src/channels.js';
 import { dispatchOutboxEntry, extractOutboxTaskId, requeueStaleOutboxEntries } from '../src/worker.js';
 import { entry, FakeSender, NOW, permanent, retryable, setup } from './fixtures.js';
 
@@ -106,10 +105,10 @@ describe('dispatchOutboxEntry', () => {
     const { store, deps } = await setup();
     await dispatchOutboxEntry(deps, e.id);
     const delivered = { status: 'delivered' as const, at: NOW.toISOString() };
-    const failed = { status: 'queued' as const, at: new Date(NOW.getTime() + 1000).toISOString() };
+    const backwardReport = { status: 'queued' as const, at: new Date(NOW.getTime() + 1000).toISOString() };
     expect(await applyDeliveryStatusUpdate(store, e.id, 'P1', delivered)).toBe('updated');
     expect(await applyDeliveryStatusUpdate(store, e.id, 'wrong-provider', delivered)).toBe('mismatch');
-    expect(await applyDeliveryStatusUpdate(store, e.id, 'P1', failed)).toBe('stale');
+    expect(await applyDeliveryStatusUpdate(store, e.id, 'P1', backwardReport)).toBe('stale');
     expect((await store.getOutbox(e.id))!.delivery).toEqual(delivered);
   });
 

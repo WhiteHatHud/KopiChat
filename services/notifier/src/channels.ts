@@ -128,7 +128,7 @@ export class SendGridEmail implements ChannelSender {
       body: JSON.stringify({
         personalizations: [{ to: [{ email: e.address }] }],
         from: { email: this.cfg.from, name: this.cfg.fromName },
-        subject: e.subject,
+        subject: e.subject.replace(/[\r\n]+/g, ' '),
         content: [{ type: 'text/plain', value: e.body }],
         // Links go straight to the app, not through a click-tracking redirect.
         tracking_settings: { click_tracking: { enable: false, enable_text: false } },

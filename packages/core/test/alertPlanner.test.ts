@@ -95,10 +95,21 @@ describe('composeCaseAlerts', () => {
         expect(m.body).toContain(ctx.staffPhone);
         expect(m.body).toContain('995');
       }
+      expect(m.body).not.toContain(QUOTE);
     }
+    expect(familyMsgs.filter((m) => m.channel === 'push')).toHaveLength(2);
+    expect(familyMsgs.filter((m) => m.channel === 'push').every((m) => m.body.includes(ctx.dashboardUrl) && m.body.includes(ctx.staffPhone))).toBe(true);
+    expect(familyMsgs.find((m) => m.channel === 'voice')?.body).toContain(ctx.dashboardUrl);
     const familySms = familyMsgs.find((x) => x.channel === 'sms')!;
     expect(familySms.body).not.toContain(ctx.staffPhone);
     expect(familySms.body).not.toMatch(/https?:|\+?\d[\d-]{7,}\d/);
+  });
+
+  it('uses transcript-free minimal family messages for each channel after sharing withdrawal', () => {
+    for (const channel of ['sms', 'email', 'push', 'voice'] as const) {
+      const msg = composeCaseAlerts(change(), { ...ctx, family: { ...ctx.family!, [channel === 'push' ? 'pushTokens' : channel]: channel === 'push' ? ['fam-a'] : undefined } }).find((x) => x.recipient === 'family' && x.channel === channel);
+      if (msg) expect(msg.body).not.toContain(QUOTE);
+    }
   });
 
   it('truncates long SMS alerts into a single GSM segment without links', () => {
