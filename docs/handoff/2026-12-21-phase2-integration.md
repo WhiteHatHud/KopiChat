@@ -50,6 +50,11 @@
 
 Both requirements are also listed in the README under "What To Do Next", step 0.
 
+Plans for closing them (proposed, not yet run; each step that touches a real service needs separate owner approval):
+
+- [Firestore emulator verification plan](../verification/firestore-emulator-plan.md), for requirement 1.
+- [Provider verification plan](../verification/provider-verification-plan.md), for requirement 2 and the other provider behaviour the ADRs record as unobserved.
+
 ## Remaining limitations
 
 - **Alert delivery** is at least once and best effort; it is not exactly once. A signal is applied to at most one case for each claim.
