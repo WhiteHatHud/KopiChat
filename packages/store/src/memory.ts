@@ -204,6 +204,10 @@ export class MemoryStore implements Store, AccountStore {
     return this.outboxByStatus('pending', limit);
   }
 
+  async listFailedOutbox(limit: number): Promise<OutboxEntry[]> {
+    return this.outboxByStatus('failed', limit);
+  }
+
   async listOutboxAwaitingApproval(orgId: string, limit: number): Promise<OutboxEntry[]> {
     return this.outboxByStatus('awaiting_approval', limit, orgId);
   }

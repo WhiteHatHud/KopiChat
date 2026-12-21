@@ -31,8 +31,9 @@ async function request(fetchFn: FetchFn, provider: string, url: string, init: Re
   }
 }
 
-/** 401/403 are configuration problems that a fixed secret resolves, so they are retried too. */
-const retryableStatus = (status: number) => status >= 500 || status === 429 || status === 401 || status === 403;
+/** Provider auth failures require operator repair; transient errors remain retryable. */
+const retryableStatus = (status: number) => status >= 500 || status === 429;
+const providerErrorCode = (status: number, code?: number) => status === 401 || status === 403 ? 'provider_auth' : code?.toString();
 
 export interface TwilioRestConfig {
   accountSid: string;
@@ -53,7 +54,7 @@ async function twilioPost(cfg: TwilioRestConfig, fetchFn: FetchFn, resource: str
   });
   const json = (await res.json().catch(() => ({}))) as { sid?: string; code?: number; message?: string };
   if (res.ok && json.sid) return json.sid;
-  throw new DeliveryError(`Twilio ${res.status}: ${json.message ?? 'unknown error'}`, retryableStatus(res.status), json.code?.toString());
+  throw new DeliveryError(`Twilio ${res.status}: ${json.message ?? 'unknown error'}`, retryableStatus(res.status), providerErrorCode(res.status, json.code));
 }
 
 export class TwilioSms implements ChannelSender {
@@ -127,7 +128,7 @@ export class SendGridEmail implements ChannelSender {
       body: JSON.stringify({
         personalizations: [{ to: [{ email: e.address }] }],
         from: { email: this.cfg.from, name: this.cfg.fromName },
-        subject: e.subject,
+        subject: e.subject.replace(/[\r\n]+/g, ' '),
         content: [{ type: 'text/plain', value: e.body }],
         // Links go straight to the app, not through a click-tracking redirect.
         tracking_settings: { click_tracking: { enable: false, enable_text: false } },
@@ -138,7 +139,7 @@ export class SendGridEmail implements ChannelSender {
       return id ? { providerId: id } : {};
     }
     const json = (await res.json().catch(() => ({}))) as { errors?: { message?: string }[] };
-    throw new DeliveryError(`SendGrid ${res.status}: ${json.errors?.[0]?.message ?? 'unknown error'}`, retryableStatus(res.status), String(res.status));
+    throw new DeliveryError(`SendGrid ${res.status}: ${json.errors?.[0]?.message ?? 'unknown error'}`, retryableStatus(res.status), providerErrorCode(res.status) ?? String(res.status));
   }
 }
 

@@ -33,6 +33,7 @@ export interface NotifierConfig {
   leaseSec: number;
   /** The sweep only re-queues entries untouched for this long, so it does not race the normal retries. */
   sweepAgeSec: number;
+  authRecoveryMaxAgeMin: number;
 }
 
 const E164 = /^\+[1-9]\d{7,14}$/;
@@ -102,5 +103,6 @@ export function parseNotifierConfig(env: NodeJS.ProcessEnv): NotifierConfig {
     maxAttempts: int(env, 'MAX_DELIVERY_ATTEMPTS', 8, 1, 20),
     leaseSec: int(env, 'DELIVERY_LEASE_SEC', 60, 10, 600),
     sweepAgeSec: int(env, 'SWEEP_AGE_SEC', 120, 30, 3600),
+    authRecoveryMaxAgeMin: int(env, 'AUTH_RECOVERY_MAX_AGE_MIN', 60, 1, 1440),
   };
 }

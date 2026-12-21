@@ -95,7 +95,11 @@ describe('composeCaseAlerts', () => {
         expect(m.body).toContain(ctx.staffPhone);
         expect(m.body).toContain('995');
       }
+      expect(m.body).not.toContain(QUOTE);
     }
+    expect(familyMsgs.filter((m) => m.channel === 'push')).toHaveLength(2);
+    expect(familyMsgs.filter((m) => m.channel === 'push').every((m) => m.body.includes(ctx.dashboardUrl) && m.body.includes(ctx.staffPhone))).toBe(true);
+    expect(familyMsgs.find((m) => m.channel === 'voice')?.body).toContain(ctx.dashboardUrl);
     const familySms = familyMsgs.find((x) => x.channel === 'sms')!;
     expect(familySms.body).not.toContain(ctx.staffPhone);
     expect(familySms.body).not.toMatch(/https?:|\+?\d[\d-]{7,}\d/);
