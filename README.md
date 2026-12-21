@@ -11,10 +11,14 @@
 | Area | Status | Notes |
 | --- | --- | --- |
 | **Core Domain Engine (`I1`–`I5` Impacts)** | **Done** | Full Singapore localization (`+65`, `995` SCDF, `Asia/Singapore`, Singlish hedging, PDPA consent, `I1`–`I5` including **I5 Body Pain & Aches**). |
-| **Backend Services (`api`, `telephony`, `voice-gateway`, `analyzer`, `notifier`)** | **Done** | Implemented, typechecked, and covered by automated tests (**103 active test suites / 1,477 passing tests**). |
+| **Backend Services (`api`, `telephony`, `voice-gateway`, `analyzer`, `notifier`)** | **Done** | Implemented, typechecked, and covered by automated tests (**111 active test suites / 1,742 passing tests, 36 emulator-gated tests skipped**, as of the Phase 2 integration on `faheem`). |
 | **Web App (`apps/web`) & 3D Singapore Triage Map** | **Done** | React 19 + Vite 8 + Three.js interactive 3D "Little Red Dot" Singapore island map, culturally authentic Singaporean senior SVG avatars, 3-stage frosted-glass blur-zoom focus modal, unified search/filter toolbar, List View switcher, senior management, and read-only family portal. |
 | **Firebase / GCP Project (`kopichat-cfb13`)** | **Done** | APIs enabled (`aiplatform`, `firestore`, `storage`, `identitytoolkit`), Native Firestore in `asia-southeast1` live, `firestore.rules` & `firestore.indexes.json` deployed, test accounts created, and 3 Singapore demo AACs (147 records) seeded. |
 | **Local Live Dev (`localhost:5173` + `localhost:8080`)** | **Done** | Verified working end-to-end against live Firestore (`kopichat-cfb13`). |
+| **Twilio voice hardening (Phase 2, Workstream A)** | **Done (local, mocked)** | Stream end reasons and emergency leg outcomes ([ADR 0006](docs/adr/0006-stream-end-reasons-and-emergency-leg-outcomes.md)), connection-attempt lifecycle and atomic silence-signal ownership ([ADR 0008](docs/adr/0008-connection-attempt-lifecycle.md)). See the [integration handoff](docs/handoff/2026-12-21-phase2-integration.md). |
+| **SendGrid and notifier hardening (Phase 2, Workstream B)** | **Done (local, mocked)** | Provider auth failures are permanent and recoverable by operator review ([ADR 0007](docs/adr/0007-provider-auth-failures-and-recovery.md)). |
+| **Pre-deployment verification** | **Required before live** | (1) Firestore transaction verification of `applyKeyedSignal` and the after-stream decision against the emulator or a non-production project; (2) Twilio WebSocket upgrade signature verification. See [What To Do Next](#what-to-do-next-actionable-checklist-for-collaborators--agy). |
+| **Call outcome consistency (Workstream C)** | **Proposed** | API and web consumers of the new call outcomes. See the [proposal](docs/handoff/2026-12-21-workstream-c-call-outcome-consistency.md). |
 | **Twilio (`+65` Voice & SMS)** | **Next** | Provision `+65` voice/SMS numbers, add credentials to `.env` & GCP Secret Manager. |
 | **SendGrid (Email Alerts, Optional)** | **Next** | Verify sender email, generate Mail Send API key, add to `.env` & GCP Secret Manager. |
 | **Cloud Run Production Deploy** | **Next** | Run `infra/deploy-*.sh` scripts (`telephony` → `voice-gateway` → `notifier` → `analyzer` → `api`) and `firebase deploy --only hosting`. |
@@ -102,6 +106,10 @@ cases/{caseId}                        Prioritised triage cases (I1–I5):
 
 outbox/{entryId}                      Idempotent alert delivery queue (SMS, email, voice alert, web push)
                                         - orgId, caseId, status, channel, recipient, attempts, delivery report
+
+signalClaims/{claimId}                Server-only: which case owns a signal (ADR 0008, round 8):
+                                        - claimId = sha256(orgId|residentId|source|callId|attemptId), caseId, change, outboxIds
+                                        - ids only; written in one transaction with the case and its outbox entries
 
 spend/{YYYY-MM}                       Atomic monthly AI spend ledger shared across telephony, analyzer, and api
 service/gateway                       Shared voice-gateway circuit breaker state (prevents dialing during outages)
@@ -192,6 +200,10 @@ npm run build -w @kopichat/web # Verify production Vite + Three.js bundle
 ---
 
 ## What To Do Next (Actionable Checklist for Collaborators & Agy)
+
+0. **Outstanding requirements before any live deployment (Phase 2):** these were not verifiable locally and must be closed, with owner approval, before steps 3 and 4.
+   - **Firestore transaction verification.** The Firestore implementations of `applyKeyedSignal` (silence-signal ownership) and the after-stream decision transaction were typechecked and reviewed but never run: the repo has no Firestore emulator suite. Verify against the Firestore emulator or a non-production project: concurrent writers of the same claim, a case closed under the transaction, an existing outbox id, and that the equality-only candidate queries are served without a missing-index error (ADR 0008 assumes index merging; a composite index is an optional optimisation).
+   - **Twilio WebSocket upgrade signature verification.** The Media Streams upgrade request is not yet signature-checked. Twilio does not document which URL form it signs for `wss`; the recommendation is a report-only mode first, confirmed by one owner-approved real call, then enforcement.
 
 1. **Twilio (`+65` Voice & SMS):**
    - Enable Singapore (`+65`) Voice & Messaging Geo Permissions in Twilio Console.

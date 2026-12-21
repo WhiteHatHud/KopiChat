@@ -51,11 +51,21 @@ describe('voice gateway app', () => {
     await vi.waitFor(async () => expect((await ctx.store.getCall(IDS.residentId, IDS.callId))!.conversation?.endedBy).toBe('agent'));
   });
 
-  it('records a senior hang-up when Twilio closes the socket', async () => {
+  it('records a dropped stream when the socket closes without a stop', async () => {
     const ctx = await gateway();
     const ws = await app!.injectWS('/twilio/stream');
     ws.send(startMessage());
     await vi.waitFor(() => expect(ctx.live.sessions).toHaveLength(1));
+    ws.terminate();
+    await vi.waitFor(async () => expect((await ctx.store.getCall(IDS.residentId, IDS.callId))!.conversation?.endedBy).toBe('stream_dropped'));
+  });
+
+  it('records a senior hang-up when Twilio sends stop before the socket closes', async () => {
+    const ctx = await gateway();
+    const ws = await app!.injectWS('/twilio/stream');
+    ws.send(startMessage());
+    await vi.waitFor(() => expect(ctx.live.sessions).toHaveLength(1));
+    ws.send(JSON.stringify({ event: 'stop', streamSid: 'MZ1' }));
     ws.terminate();
     await vi.waitFor(async () => expect((await ctx.store.getCall(IDS.residentId, IDS.callId))!.conversation?.endedBy).toBe('resident'));
   });

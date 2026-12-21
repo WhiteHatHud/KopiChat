@@ -55,7 +55,8 @@ describe('TwilioSms', () => {
     [400, 21211, false],
     [500, 20500, true],
     [429, 20429, true],
-    [401, 20003, true],
+    [401, 'provider_auth', false],
+    [403, 'provider_auth', false],
   ])('classifies HTTP %i as retryable=%s', async (status, code, retry) => {
     const err = await rejection(sms(fetchReturning(status, { code, message: 'nope' })).send(entry()));
     expect(err).toMatchObject({ retryable: retry, code: String(code) });
@@ -114,6 +115,11 @@ describe('TwilioVoiceAlert', () => {
     expect(body.get('StatusCallback')).toBe(`https://telephony.test/twilio/delivery-status?outboxId=${e.id}`);
     expect(body.get('StatusCallbackMethod')).toBe('POST');
   });
+
+  it.each([401, 403])('classifies HTTP %i as provider_auth', async (status) => {
+    const voice = new TwilioVoiceAlert({ ...twilio, from: '+6591230006', sayVoice: 'Google.en-US-Neural2-F' }, fetchReturning(status, { code: 20003 }));
+    expect(await rejection(voice.send(entry({ channel: 'voice' })))).toMatchObject({ retryable: false, code: 'provider_auth' });
+  });
 });
 
 describe('SendGridEmail', () => {
@@ -138,6 +144,16 @@ describe('SendGridEmail', () => {
     expect(await email(fetchReturning(202, {})).send(mail)).toEqual({});
   });
 
+  it('keeps CR/LF in the subject as JSON text and sends body as literal plain text', async () => {
+    const f = fetchReturning(202, {});
+    const e = { ...mail, subject: 'hello\r\nBcc: victim@example.sg', body: '<literal>\nhttps://example.test' };
+    await email(f).send(e);
+    const parsed = JSON.parse(f.mock.calls[0]![1]!.body as string);
+    expect(parsed.subject).toBe('hello Bcc: victim@example.sg');
+    expect(parsed.subject).not.toMatch(/[\r\n]/);
+    expect(parsed.content).toEqual([{ type: 'text/plain', value: e.body }]);
+  });
+
   it('classifies errors', async () => {
     expect(await rejection(email(fetchReturning(400, { errors: [{ message: 'bad address' }] })).send(mail))).toMatchObject({
       retryable: false,
@@ -145,6 +161,9 @@ describe('SendGridEmail', () => {
       message: 'SendGrid 400: bad address',
     });
     expect(await rejection(email(fetchReturning(503, {})).send(mail))).toMatchObject({ retryable: true, message: 'SendGrid 503: unknown error' });
+    for (const status of [401, 403]) {
+      expect(await rejection(email(fetchReturning(status, {})).send(mail))).toMatchObject({ retryable: false, code: 'provider_auth' });
+    }
   });
 
   it('uses the public API by default', async () => {

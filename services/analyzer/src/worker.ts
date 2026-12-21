@@ -1,4 +1,4 @@
-import { buildReviewTask, enqueueAlertDispatches, type TaskQueue } from '@kopichat/cloud';
+import { buildAlertDispatchTask, buildReviewTask, enqueueAlertDispatches, type TaskQueue } from '@kopichat/cloud';
 import {
   currentBudgetMonth,
   decodePcmWav,
@@ -23,6 +23,7 @@ import {
   NotFoundError,
   persistCallbackRequest,
   persistImpactSignals,
+  silenceClaimFor,
   queueCompanionshipNotice,
   type CallRecord,
   type Store,
@@ -262,7 +263,13 @@ export async function processCallReview(deps: WorkerDeps, ref: CallRef, attempt 
       now,
     });
 
-    const detections = await filterDuplicateSignals(store, call, result.detections);
+    // The no-response escalation is applied under its claim, which handles its own replay, so it skips
+    // the evidence-based duplicate filter: an open I1 holding speech evidence from this call must not
+    // make the backstop disappear. Everything else is filtered as before.
+    const ending = call.conversation;
+    const isSilenceEscalation = (d: Detection) => d.rule === 'I1' && d.noResponse !== undefined && !!ending?.noResponseEscalated;
+    const silence = result.detections.filter(isSilenceEscalation);
+    const detections = [...(await filterDuplicateSignals(store, call, result.detections.filter((d) => !isSilenceEscalation(d)))), ...silence];
     if (await mediaExpired()) {
       await release({}, Number.MAX_SAFE_INTEGER);
       return { outcome: 'done' };
@@ -277,17 +284,20 @@ export async function processCallReview(deps: WorkerDeps, ref: CallRef, attempt 
     if (!renewed) return { outcome: 'done' };
     lease = nextLease;
     if (detections.length) {
-      const { outbox } = await persistImpactSignals(store, resident, detections, {
-        now,
-        newId: deps.newId,
-        appBaseUrl: config.appBaseUrl,
-      });
-      if (deps.notifications && outbox.length) {
-        await enqueueAlertDispatches(
-          deps.notifications,
-          outbox.map((e) => e.id),
-        );
+      // The no-response escalation (the backstop for a case the gateway did not record) goes through the
+      // same claim the gateway uses, so both writers together make one case and one set of entries. It
+      // is recognised by the escalation marker, not by its text; every other signal, including a
+      // speech-based I1 from the same call, keeps its own path.
+      const claimed = detections.filter(isSilenceEscalation);
+      const plain = detections.filter((d) => !isSilenceEscalation(d));
+      const options = { now, newId: deps.newId, appBaseUrl: config.appBaseUrl };
+      const outbox = plain.length ? (await persistImpactSignals(store, resident, plain, options)).outbox : [];
+      for (const d of claimed) {
+        const claim = silenceClaimFor({ callId: call.id, ...(ending?.attemptId ? { attemptId: ending.attemptId } : {}), ...(ending?.stream !== undefined ? { stream: ending.stream } : {}) });
+        outbox.push(...(await persistImpactSignals(store, resident, [d], { ...options, signalClaim: claim })).outbox);
       }
+      // Under each entry's stored attempt count, as the notifier's sweep queues them.
+      if (deps.notifications) await Promise.allSettled(outbox.map((e) => deps.notifications!.enqueue(buildAlertDispatchTask(e.id, e.attempts))));
     }
 
     // Imported history is a record of calls that already happened; nobody is waiting on it.

@@ -216,6 +216,22 @@ describe('emergency routes', () => {
     expect((await app.inject({ method: 'POST', url: '/tasks/emergency-transfer', headers: auth, payload: IDS })).statusCode).toBe(503);
   });
 
+  it('passes the attempt id in the after-stream URL to the handler', async () => {
+    const { app, store } = setup();
+    await store.createResident(resident('res-1'));
+    await store.createCallIfAbsent({
+      id: '2026-10-02-0', residentId: 'res-1', source: 'live', status: 'in_progress', channel: 'pstn', startedAt: NOW.toISOString(),
+      analysisPending: false, createdAt: NOW.toISOString(), providerCallId: 'CA1', streams: 1,
+      connection: { attempts: 1, currentId: 'att-1', admittedId: 'att-1', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'agent', at: NOW.toISOString(), stream: 1, attemptId: 'att-1' },
+    });
+    const ok = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-1', { CallSid: 'CA1' }));
+    expect(ok.body).toBe('<Response><Hangup/></Response>');
+    // An attempt id with unsafe characters is read as no attempt id at all.
+    const junk = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=%3Cx%3E', { CallSid: 'CA1' }));
+    expect(junk.body).toBe('<Response><Hangup/></Response>');
+  });
+
   it('serves signed TwiML for after-stream, alert responses and hold', async () => {
     const { app } = await withEmergency();
     const after = await app.inject(twilioPost(`/twilio/after-stream?${qs}`, { CallSid: 'CA1' }));
@@ -253,6 +269,178 @@ describe('emergency routes', () => {
     const { app } = await withEmergency();
     for (const path of [`/twilio/after-stream?${qs}`, `/twilio/alert-response?${qs}`, '/twilio/hold']) {
       expect((await app.inject(twilioPost(path, {}, 'wrong'))).statusCode).toBe(403);
+    }
+  });
+});
+
+describe('after-stream when the store misbehaves', () => {
+  const PATH = '/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-1';
+  const never = () => new Promise<never>(() => {});
+  const EMERGENCY = { at: NOW.toISOString(), caseId: 'case-1' };
+
+  async function fresh(withEmergency = false) {
+    const ctx = makeDeps({ voiceStreamUrl: 'wss://gw.example/twilio/stream' });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    ctx.deps.sleep = async () => {};
+    await ctx.store.createResident(resident('res-1'));
+    await ctx.store.createCallIfAbsent({
+      id: '2026-10-02-0', residentId: 'res-1', source: 'live', status: 'in_progress', channel: 'pstn', startedAt: NOW.toISOString(),
+      analysisPending: false, createdAt: NOW.toISOString(), providerCallId: 'CA1', streams: 1, streamToken: 'tok', attempt: 0, localDate: '2026-10-02',
+      connection: { attempts: 1, currentId: 'att-1', admittedId: 'att-1', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'stream_dropped', at: NOW.toISOString(), stream: 1, attemptId: 'att-1' },
+      ...(withEmergency ? { emergency: EMERGENCY } : {}),
+    });
+    const app = createTelephonyServer({ ...ctx.deps, verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN });
+    return { ...ctx, app };
+  }
+  const post = (app: Awaited<ReturnType<typeof fresh>>['app'], path = PATH) => app.inject(twilioPost(path, { CallSid: 'CA1' }));
+  const redirect = (body: string) => /<Redirect[^>]*>([^<]*)</.exec(body)?.[1]?.replace(/&amp;/g, '&');
+
+  it('bridges the conference when the transaction saw the emergency but its commit never completes', async () => {
+    const { app, store } = await fresh(true);
+    const real = store.getCall.bind(store);
+    let stale = true;
+    store.getCall = async (r, c) => {
+      const rec = await real(r, c);
+      if (stale && rec) {
+        stale = false;
+        const { emergency: _e, ...rest } = rec;
+        return rest;
+      }
+      return rec;
+    };
+    const update = store.updateCall.bind(store);
+    store.updateCall = ((r: string, c: string, fn: Parameters<typeof update>[2]) => {
+      void update(r, c, fn);
+      return never();
+    }) as typeof update;
+    const res = await post(app, `${PATH}&deferred=2`);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('<Conference');
+  });
+
+  it('bridges the conference when the transaction saw the emergency and then rejects', async () => {
+    const { app, store } = await fresh(true);
+    const real = store.getCall.bind(store);
+    let stale = true;
+    store.getCall = async (r, c) => {
+      const rec = await real(r, c);
+      if (stale && rec) {
+        stale = false;
+        const { emergency: _e, ...rest } = rec;
+        return rest;
+      }
+      return rec;
+    };
+    store.updateCall = (async (r: string, c: string, fn: (x: never) => unknown) => {
+      fn((await real(r, c)) as never);
+      throw new Error('commit failed');
+    }) as typeof store.updateCall;
+    const res = await post(app, `${PATH}&deferred=2`);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('<Conference');
+  });
+
+  it('defers, rather than returning 500, when a read rejects', async () => {
+    const { app, store } = await fresh();
+    store.getCall = async () => {
+      throw new Error('unavailable');
+    };
+    const res = await post(app);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('<Pause');
+    expect(redirect(res.body)).toContain('deferred=1');
+    expect(redirect(res.body)).toContain('attempt=att-1');
+  });
+
+  it('logs a rejected read as a store error with its code, never its message', async () => {
+    const ctx = await fresh();
+    const seen: unknown[] = [];
+    const lines: string[] = [];
+    const stream = { write: (l: string) => void lines.push(l) };
+    const app = createTelephonyServer({
+      ...ctx.deps,
+      onDiagnostic: (d) => void seen.push(d),
+      verifier: new FakeVerifier(),
+      twilioAuthToken: AUTH_TOKEN,
+      logger: { level: 'warn', stream } as never,
+    });
+    ctx.store.getCall = async () => {
+      throw Object.assign(new Error('permission denied for +6591234567'), { code: 7 });
+    };
+    expect((await post(app)).statusCode).toBe(200);
+    expect(seen).toEqual([{ reason: 'store_error', step: 'first_read', code: 'PERMISSION_DENIED' }]);
+    const logged = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => /after-stream could not/.test(String(l.msg)));
+    expect(logged).toMatchObject({ residentId: 'res-1', callId: '2026-10-02-0', reason: 'store_error', step: 'first_read', code: 'PERMISSION_DENIED' });
+    expect(lines.join('')).not.toMatch(/6591234567|\+65/);
+  });
+
+  it('says a failed retry enqueue is a queue failure, not a failure to read or write the call', async () => {
+    const ctx = await fresh();
+    ctx.deps.afterStreamDeadlineMs = 1000;
+    await ctx.store.updateCall('res-1', '2026-10-02-0', (c) => ({
+      ...c,
+      streams: 3,
+      connection: { attempts: 3, currentId: 'att-3', admittedId: 'att-3', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'gateway_error', at: NOW.toISOString(), stream: 3, attemptId: 'att-3' },
+    }));
+    ctx.queue.enqueue = () => Promise.reject(Object.assign(new Error('refused +6591234567'), { code: 14 }));
+    const lines: string[] = [];
+    const app = createTelephonyServer({ ...ctx.deps, verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN, logger: { level: 'warn', stream: { write: (l: string) => void lines.push(l) } } as never });
+    const res = await post(app, '/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-3');
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('technical problem');
+    const logged = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.step === 'retry_enqueue');
+    expect(logged).toMatchObject({ reason: 'queue_error', code: 'UNAVAILABLE', msg: 'after-stream could not queue the retry' });
+    expect(lines.join('')).not.toMatch(/6591234567/);
+  });
+
+  it('uses store wording when reading the resident for the retry fails', async () => {
+    const ctx = await fresh();
+    ctx.deps.afterStreamDeadlineMs = 1000;
+    await ctx.store.updateCall('res-1', '2026-10-02-0', (c) => ({
+      ...c,
+      streams: 3,
+      connection: { attempts: 3, currentId: 'att-3', admittedId: 'att-3', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'gateway_error', at: NOW.toISOString(), stream: 3, attemptId: 'att-3' },
+    }));
+    const real = ctx.store.getResident.bind(ctx.store);
+    let reads = 0;
+    ctx.store.getResident = (id) => (++reads === 1 ? real(id) : Promise.reject(Object.assign(new Error('x'), { code: 14 })));
+    const lines: string[] = [];
+    const app = createTelephonyServer({ ...ctx.deps, verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN, logger: { level: 'warn', stream: { write: (l: string) => void lines.push(l) } } as never });
+    await post(app, '/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-3');
+    const logged = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.step === 'retry_prepare');
+    expect(logged).toMatchObject({ reason: 'store_error', code: 'UNAVAILABLE' });
+    expect(String(logged!.msg)).toMatch(/resident for the retry/);
+  });
+
+  it('defers when the resident read rejects, and when the transaction rejects', async () => {
+    const a = await fresh();
+    a.store.getResident = async () => {
+      throw new Error('unavailable');
+    };
+    expect(redirect((await post(a.app)).body)).toContain('deferred=1');
+    const b = await fresh();
+    b.store.updateCall = async () => {
+      throw new Error('aborted');
+    };
+    const res = await post(b.app);
+    expect(res.statusCode).toBe(200);
+    expect(redirect(res.body)).toContain('deferred=1');
+    expect(b.queue.tasks).toHaveLength(0);
+  });
+
+  it('gives the no-promise apology after the last deferral, and reads a bad deferred count as none', async () => {
+    const { app, store } = await fresh();
+    store.getCall = async () => {
+      throw new Error('unavailable');
+    };
+    const last = await post(app, `${PATH}&deferred=2`);
+    expect(last.body).toContain('technical problem');
+    expect(last.body).not.toContain('<Redirect');
+    for (const bad of ['9', '-1', 'x', '1.5', '']) {
+      expect(redirect((await post(app, `${PATH}&deferred=${bad}`)).body)).toContain('deferred=1');
     }
   });
 });

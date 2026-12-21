@@ -113,6 +113,8 @@ export function makeDeps(
       gateway: { ...DEFAULT_GATEWAY_POLICY, ...overrides.gateway },
     },
     now: overrides.now ?? (() => clock.now),
+    // The after-stream deadline follows the test clock, so a slow step can be simulated by moving it.
+    monotonicMs: () => clock.now.getTime(),
     newToken: () => `token-${++tokens}`,
   };
   return { deps, store, queue, telephony, clock };

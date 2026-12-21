@@ -29,7 +29,7 @@ export interface WorkerDeps {
   senders: Senders;
   queue: TaskQueue;
   now: () => Date;
-  config: { maxAttempts: number; leaseSec: number; sweepAgeSec: number };
+  config: { maxAttempts: number; leaseSec: number; sweepAgeSec: number; authRecoveryMaxAgeMin?: number };
 }
 
 export type DeliveryOutcome =

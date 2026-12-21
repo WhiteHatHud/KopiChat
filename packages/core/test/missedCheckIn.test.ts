@@ -21,6 +21,11 @@ describe('classifyMissedAttempt', () => {
     expect(classifyMissedAttempt({ status: 'in_progress' })).toBeNull();
   });
 
+  it('treats a completed call whose stream dropped without a stop as a service fault, not a reached check-in', () => {
+    expect(classifyMissedAttempt({ status: 'completed', endedBy: 'stream_dropped' })).toBe('service_fault');
+    expect(summarizeMissedCheckIn([{ status: 'completed', endedBy: 'stream_dropped', at: at(1) }])).toMatchObject({ reason: 'service_fault' });
+  });
+
   it('distinguishes service-side misses from senior no-answer', () => {
     expect(classifyMissedAttempt({ status: 'no_answer' })).toBe('no_answer');
     expect(classifyMissedAttempt({ status: 'failed', failureCode: 'gateway_unavailable' })).toBe('service_fault');

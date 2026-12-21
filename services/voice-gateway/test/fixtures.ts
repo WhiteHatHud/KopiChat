@@ -49,6 +49,8 @@ export function callDoc(overrides: Partial<CallRecord> = {}): CallRecord {
     localDate: '2026-10-02',
     providerCallId: 'CA1',
     streamToken: 'stream-secret',
+    // The attempt telephony reserved before it rendered the <Connect> this stream answers.
+    connection: { attempts: 1, currentId: 'att-1', reservedAt: '2026-10-02T01:00:00.000Z' },
     ...overrides,
   };
 }
@@ -206,7 +208,7 @@ export function startMessage(params: Record<string, string> = {}, callSid = 'CA1
   return JSON.stringify({
     event: 'start',
     streamSid: 'MZ1',
-    start: { streamSid: 'MZ1', callSid, customParameters: { ...IDS, streamToken: 'stream-secret', ...params } },
+    start: { streamSid: 'MZ1', callSid, customParameters: { ...IDS, streamToken: 'stream-secret', attemptId: 'att-1', ...params } },
   });
 }
 

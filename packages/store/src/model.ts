@@ -189,10 +189,40 @@ export interface CallRecord {
   streamToken?: string;
   /** Number of media streams opened for this call (a dropped stream is reconnected a limited number of times). */
   streams?: number;
+  /**
+   * Connection attempts (ADR 0008). Telephony reserves one before it renders each `<Connect>`, so
+   * attempts that never reach the gateway still count. Exactly one is current.
+   */
+  connection?: {
+    /** Reservations made; counted against `MAX_STREAMS` at reservation. */
+    attempts: number;
+    /** The one attempt allowed to act. */
+    currentId: string;
+    /** The attempt the gateway admitted. At most one admission per attempt. */
+    admittedId?: string;
+    /** The attempt `currentId` was reserved to follow, so a repeated request for it gets the same answer. */
+    successorOf?: string;
+    reservedAt: string;
+    /**
+     * A fingerprint (`at|endedBy`) of the ending on the record when this attempt was reserved. An ending
+     * from a gateway that does not stamp attempts is this attempt's only if it differs from it, which
+     * does not depend on the two services' clocks agreeing.
+     */
+    priorEnding?: string;
+  };
   /** Set by the Voice Gateway when the conversation ends; tells Twilio what to do next. */
   conversation?: {
     endedBy: ConversationEnd;
     at: string;
+    /**
+     * The media stream (the slot number in `streams`) this ending belongs to. A later stream's ending
+     * is never replaced by an earlier stream's finishing late.
+     */
+    stream?: number;
+    /** The connection attempt (ADR 0008) whose ending this is. Decisions match on this, not on `stream`. */
+    attemptId?: string;
+    /** The attempt that holds the right to raise the no-response alert, set in the write that records its ending. */
+    silenceAlertAttemptId?: string;
     /** Issue #10: how often the checks kept the call open when the model asked to hang up. */
     endChecks?: EndChecks;
     /** Configured no-response prompts were exhausted: escalate as I1 rather than I4. */
@@ -274,6 +304,9 @@ export interface EndChecks {
  * who answers and never speaks at all may be unable to, while someone who answers, talks and then
  * goes quiet has most likely just walked away. Collapsing both into "the call completed" would lose
  * the first one, which is the more serious of the two.
+ *
+ * `stream_dropped` is a media stream that closed with no `stop` from Twilio and no ending the
+ * gateway chose itself. It says nothing about the senior (ADR 0006).
  */
 export type ConversationEnd =
   | 'agent'
@@ -282,7 +315,19 @@ export type ConversationEnd =
   | 'emergency'
   | 'gateway_error'
   | 'silent_after_greeting'
-  | 'stopped_responding';
+  | 'stopped_responding'
+  | 'stream_dropped';
+
+/**
+ * What Twilio last reported about an alert call to family or staff, as far as it has reported it.
+ * Only ever moves forward: `accepted` (Twilio returned a call id), `ringing`, `answered`, then one
+ * final state. `completed` is a call that was answered and has ended. The rest never connected.
+ * The outcomes are recorded for staff to see; nothing in the emergency transfer waits on them, and
+ * a callback that never arrives leaves the leg where it was (best effort, ADR 0006).
+ */
+export type EmergencyLegOutcome = 'accepted' | 'ringing' | 'answered' | 'completed' | 'no_answer' | 'busy' | 'failed' | 'canceled';
+
+export const TERMINAL_LEG_OUTCOMES: ReadonlySet<EmergencyLegOutcome> = new Set(['completed', 'no_answer', 'busy', 'failed', 'canceled']);
 
 export interface EmergencyLeg {
   recipient: 'staff' | 'family';
@@ -291,6 +336,30 @@ export interface EmergencyLeg {
   error?: string;
   /** The error may clear up, so a retried transfer rings this leg again; otherwise it never does. */
   retryable?: boolean;
+  /**
+   * A transfer took this leg to dial it at this time. A second delivery of the same task leaves a
+   * recent claim alone, and takes over one old enough that its owner is likely to have gone.
+   */
+  claimedAt?: string;
+  /**
+   * Names the dial attempt that owns this leg. It travels in the status callback URL, so a callback
+   * or a write belonging to an earlier attempt, whose claim has since been taken over, is ignored.
+   */
+  attemptId?: string;
+  /** The latest outcome Twilio reported for the alert call (see `EmergencyLegOutcome`). */
+  outcome?: EmergencyLegOutcome;
+  /** When `outcome` last changed. */
+  outcomeAt?: string;
+  acceptedAt?: string;
+  ringingAt?: string;
+  /** Twilio reported the call connected. This says a phone was picked up, not that a person acted. */
+  answeredAt?: string;
+  /** The final state was reported at this time. */
+  endedAt?: string;
+  /** Twilio's error code, when it gave one with a `failed` outcome. */
+  errorCode?: string;
+  /** The person on the alert call pressed 1. Kept apart from `answeredAt`, which a voicemail also sets. */
+  acknowledgedAt?: string;
 }
 
 export interface EmergencyState {
@@ -374,6 +443,26 @@ export interface StoredCase extends Case {
   closedAt?: string;
   /** Follow-up questions AAC staff asked KopiChat to weave into a later call, newest last. */
   followUps?: FollowUp[];
+}
+
+/**
+ * The authoritative record that a signal was applied (ADR 0008, round 8): it names the case that owns
+ * the signal and the alert entries composed for it, and is written in the same transaction as both.
+ * Server-only (`signalClaims/{id}`).
+ */
+export interface SignalClaim {
+  id: string;
+  orgId: string;
+  residentId: string;
+  source: string;
+  callId: string;
+  attemptId: string;
+  caseId: string;
+  /** The transition as first applied; a replay returns it as it was. */
+  change: { type: 'created' | 'escalated' | 'updated'; from: TriageLevel | null; to: TriageLevel };
+  /** Every entry composed for it, whether or not it existed already. */
+  outboxIds: string[];
+  createdAt: string;
 }
 
 export type CaseEventType =
