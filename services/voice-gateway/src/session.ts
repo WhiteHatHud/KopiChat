@@ -172,6 +172,8 @@ export class VoiceCallSession {
   private resident?: Resident;
   private streamSid = '';
   private streamNo = 1;
+  /** A stream slot was taken for this socket, so ending it must be recorded even before it is active. */
+  private slotTaken = false;
   private previousTurns: Turn[] = [];
   private prior?: CallMemoryContext;
   private items: readonly ScreenItem[] = [];
@@ -299,7 +301,7 @@ export class VoiceCallSession {
     const residentId = typeof p.residentId === 'string' ? p.residentId : '';
     const callId = typeof p.callId === 'string' ? p.callId : '';
     this.streamSid = start.streamSid ?? msg.streamSid ?? '';
-    const callSid: string | undefined = start.callSid;
+    const callSid = typeof start.callSid === 'string' ? start.callSid : '';
 
     const [call, resident] = residentId && callId
       ? await Promise.all([this.deps.store.getCall(residentId, callId), this.deps.store.getResident(residentId)])
@@ -312,7 +314,8 @@ export class VoiceCallSession {
       !resident?.active ||
       !isCallConsentValid(resident.callConsent, call.consentRevision) ||
       !tokensMatch(call.streamToken, p.streamToken) ||
-      // Once the call has a Twilio id, a stream has to name it.
+      // A stream names its Twilio call, and once the call has an id it has to be that one.
+      !callSid ||
       (call.providerCallId && call.providerCallId !== callSid)
     ) {
       this.deps.log.warn({ residentId, callId }, 'rejected media stream');
@@ -330,12 +333,22 @@ export class VoiceCallSession {
     const updated = await this.deps.store.updateCall(residentId, callId, (c) => {
       // A transaction may run this more than once; only the run that wrote counts.
       admitted = false;
-      if (!LIVE_CALL_STATUSES.has(c.status) || (c.streams ?? 0) >= MAX_STREAMS_PER_CALL) return null;
+      // Everything the first read decided is decided again on the current record: the status
+      // webhook may have bound a Twilio id, or the token or media state may have changed since.
+      if (
+        !LIVE_CALL_STATUSES.has(c.status) ||
+        (c.streams ?? 0) >= MAX_STREAMS_PER_CALL ||
+        c.mediaExpiredAt ||
+        !tokensMatch(c.streamToken, p.streamToken) ||
+        (c.providerCallId && c.providerCallId !== callSid)
+      ) {
+        return null;
+      }
       admitted = true;
       return {
         ...c,
         streams: (c.streams ?? 0) + 1,
-        ...(callSid && !c.providerCallId ? { providerCallId: callSid } : {}),
+        ...(!c.providerCallId ? { providerCallId: callSid } : {}),
       };
     });
     if (!admitted) {
@@ -345,6 +358,13 @@ export class VoiceCallSession {
       return;
     }
     this.streamNo = updated.streams ?? 1;
+    // From here the call has used a stream, so however this one ends has to be written down.
+    this.slotTaken = true;
+    if (this.state !== 'waiting') {
+      // The socket closed while the slot was being taken, and `finish` had nothing to record yet.
+      await this.recordDropBeforeStart(residentId, callId);
+      return;
+    }
     this.previousTurns = call.transcript ?? [];
     // A reconnected stream must not treat the quiet after the drop as a senior who never spoke.
     this.heardResident = this.previousTurns.some((t) => t.speaker === 'resident');
@@ -906,13 +926,23 @@ export class VoiceCallSession {
     if (this.state === 'active') this.socket.send(JSON.stringify(msg));
   }
 
+  private async recordDropBeforeStart(residentId: string, callId: string): Promise<void> {
+    try {
+      await this.deps.store.updateCall(residentId, callId, (c) =>
+        c.conversation ? null : { ...c, conversation: { endedBy: 'stream_dropped', at: new Date().toISOString() } },
+      );
+    } catch (err) {
+      this.deps.log.error({ residentId, callId, err: (err as Error).message }, 'failed to record a stream that closed while starting');
+    }
+  }
+
   /**
    * Saves why the conversation ended before closing the socket: Twilio then asks the telephony
    * service what to do next, and that decision reads this record.
    */
   async finish(reason: ConversationEnd): Promise<void> {
     if (this.state === 'finishing' || this.state === 'done') return;
-    const started = this.state === 'active';
+    const started = this.state === 'active' || this.slotTaken;
     this.state = 'finishing';
     if (this.announced) {
       this.announced = false;

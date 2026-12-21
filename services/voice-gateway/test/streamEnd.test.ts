@@ -1,5 +1,6 @@
 import type { CallRecord } from '@kopichat/store';
-import { describe, expect, it } from 'vitest';
+import { classifyMissedAttempt } from '@kopichat/core';
+import { describe, expect, it, vi } from 'vitest';
 import { VoiceCallSession } from '../src/session.js';
 import { FakeSocket, IDS, setup, startMessage, tick } from './fixtures.js';
 
@@ -43,10 +44,52 @@ describe('A2: the Twilio call binding and the stream cap', () => {
     expect((await calls(ctx)).streams).toBeUndefined();
   });
 
-  it('still accepts a start without a Twilio call id while none is recorded yet', async () => {
+  it('refuses a start without a Twilio call id even while none is recorded yet', async () => {
     const ctx = await setup({ call: { providerCallId: undefined } });
     await ctx.session.onMessage(startWithoutCallSid());
-    expect(ctx.session.currentState).toBe('active');
+    expect(ctx.socket.closed).toBe(true);
+    expect(ctx.live.sessions).toEqual([]);
+    expect((await calls(ctx)).streams).toBeUndefined();
+  });
+
+  it('refuses a start when the status webhook bound a different Twilio id after the first read', async () => {
+    const ctx = await setup({ call: { providerCallId: undefined } });
+    const getResident = ctx.store.getResident.bind(ctx.store);
+    ctx.store.getResident = async (id) => {
+      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, providerCallId: 'CA-other' }));
+      return getResident(id);
+    };
+    await ctx.session.onMessage(startMessage({}, 'CA9'));
+    expect(ctx.socket.closed).toBe(true);
+    expect(ctx.live.sessions).toEqual([]);
+    const call = await calls(ctx);
+    expect(call.streams).toBeUndefined();
+    expect(call.providerCallId).toBe('CA-other');
+    expect(call.conversation).toBeUndefined();
+  });
+
+  it('refuses a start whose stream token was replaced after the first read', async () => {
+    const ctx = await setup();
+    const getResident = ctx.store.getResident.bind(ctx.store);
+    ctx.store.getResident = async (id) => {
+      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, streamToken: 'rotated' }));
+      return getResident(id);
+    };
+    await ctx.session.onMessage(startMessage());
+    expect(ctx.live.sessions).toEqual([]);
+    expect((await calls(ctx)).streams).toBeUndefined();
+  });
+
+  it('refuses a start for a call whose media expired after the first read', async () => {
+    const ctx = await setup();
+    const getResident = ctx.store.getResident.bind(ctx.store);
+    ctx.store.getResident = async (id) => {
+      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, mediaExpiredAt: '2026-10-02T01:30:00.000Z' }));
+      return getResident(id);
+    };
+    await ctx.session.onMessage(startMessage());
+    expect(ctx.live.sessions).toEqual([]);
+    expect((await calls(ctx)).streams).toBeUndefined();
   });
 
   it('refuses a stream beyond the per-call cap and leaves the count alone', async () => {
@@ -130,6 +173,47 @@ describe('A4: why a stream ended (ADR 0006)', () => {
     await ctx.session.onSocketClosed();
     const breaker = await ctx.store.getGatewayBreaker();
     expect(breaker?.failures ?? 0).toBe(0);
+  });
+
+  it('records stream_dropped when the socket closes while the start is still reading its context', async () => {
+    const ctx = await setup();
+    let release!: () => void;
+    const listCalls = ctx.store.listCalls.bind(ctx.store);
+    ctx.store.listCalls = async (...args) => {
+      await new Promise<void>((r) => (release = r));
+      return listCalls(...args);
+    };
+    const starting = ctx.session.onMessage(startMessage());
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await ctx.session.onSocketClosed();
+    release();
+    await starting;
+    const call = await calls(ctx);
+    expect(ctx.live.sessions).toEqual([]);
+    expect(call.streams).toBe(1);
+    expect(call.conversation?.endedBy).toBe('stream_dropped');
+    expect(classifyMissedAttempt({ status: 'completed', endedBy: call.conversation?.endedBy })).toBe('service_fault');
+  });
+
+  it('records stream_dropped when the socket closes while the slot is being taken', async () => {
+    const ctx = await setup();
+    let release!: () => void;
+    const real = ctx.store.updateCall.bind(ctx.store);
+    let gated = false;
+    ctx.store.updateCall = async (r, c, fn) => {
+      if (!gated) {
+        gated = true;
+        await new Promise<void>((res) => (release = res));
+      }
+      return real(r, c, fn);
+    };
+    const starting = ctx.session.onMessage(startMessage());
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    const closing = ctx.session.onSocketClosed();
+    release();
+    await Promise.all([starting, closing]);
+    await vi.waitFor(async () => expect((await calls(ctx)).conversation?.endedBy).toBe('stream_dropped'));
+    expect(ctx.live.sessions).toEqual([]);
   });
 
   it('writes nothing to the call for a connection that was refused', async () => {
