@@ -43,6 +43,19 @@ function renderSay(deps: CallDeps, text: string): string {
   return `<Say voice="${escapeTwimlText(deps.config.sayVoice)}" language="en-SG">${escapeTwimlText(text)}</Say>`;
 }
 
+/** At most about two seconds: ten reads 200 ms apart. */
+const AFTER_STREAM_POLLS = 10;
+const AFTER_STREAM_POLL_MS = 200;
+
+/**
+ * The ending of stream `n` (or a later one) is on the record. An ending with no stream number was
+ * written before streams were numbered, and counts, so a mixed deployment does not wait for nothing.
+ */
+function endingWritten(call: CallRecord, n: number): boolean {
+  const c = call.conversation;
+  return !!c && (c.stream === undefined || c.stream >= n);
+}
+
 /**
  * Twilio requests this when the Voice Gateway closes the media stream. The gateway records why
  * the conversation ended before closing, so this decides the next step:
@@ -54,9 +67,22 @@ function renderSay(deps: CallDeps, text: string): string {
  * the phone by then and has to be told something, so there is still an apology, but it no longer
  * promises a call back in a few minutes when nothing is going to call back.
  */
-export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds): Promise<string> {
-  const call = await deps.store.getCall(ids.residentId, ids.callId);
+export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, expectedStream?: number): Promise<string> {
+  let call = await deps.store.getCall(ids.residentId, ids.callId);
   if (!call) return HANGUP;
+  // The URL says which stream this request follows. The gateway writes that stream's ending before
+  // it closes the socket, but Twilio can ask first, and the record may still hold the stream before's.
+  // Without a stream number (an older URL) the record is read as it is.
+  if (expectedStream !== undefined && !call.emergency && !endingWritten(call, expectedStream)) {
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    for (let i = 0; i < AFTER_STREAM_POLLS; i++) {
+      await sleep(AFTER_STREAM_POLL_MS);
+      const again = await deps.store.getCall(ids.residentId, ids.callId);
+      if (!again) return HANGUP;
+      call = again;
+      if (call.emergency || endingWritten(call, expectedStream)) break;
+    }
+  }
   if (call.emergency) {
     return (
       '<Response><Dial><Conference startConferenceOnEnter="false" endConferenceOnExit="true" beep="false" ' +
@@ -64,7 +90,9 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds): Promi
       `${escapeTwimlText(buildEmergencyRoomName(ids))}</Conference></Dial></Response>`
     );
   }
-  const ended = call.conversation?.endedBy;
+  // An ending from an earlier stream is not this stream's. Twilio only asks while the call is still
+  // live, so a stream that left no ending is treated as one that dropped (reconnect if allowed).
+  const ended = expectedStream !== undefined && !endingWritten(call, expectedStream) ? undefined : call.conversation?.endedBy;
   // An intentional ending hangs up. A failure, or a stream that just closed (ADR 0006), reconnects.
   if (ended && ended !== 'gateway_error' && ended !== 'stream_dropped') return HANGUP;
 
@@ -81,7 +109,8 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds): Promi
       ...ids,
       streamUrl: deps.config.voiceStreamUrl,
       streamToken: call.streamToken,
-      afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query(ids)}`,
+      // The stream this will open takes the next slot, which is how its ending is told from the last one's.
+      afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query(ids)}&stream=${(call.streams ?? 0) + 1}`,
     });
   }
 

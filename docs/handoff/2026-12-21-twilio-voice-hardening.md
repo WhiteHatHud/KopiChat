@@ -36,7 +36,7 @@ Twilio documents that Media Streams handshakes carry `X-Twilio-Signature`. It do
 See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `packages/core/src/missedCheckIn.ts`, `services/voice-gateway/src/session.ts`, `services/telephony/src/bridge.ts`, `services/telephony/src/app.ts`. Everything else is tests and docs.
 
 ## Tests
-- Baseline: 1477 passed, 36 skipped. Final: 1560 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
+- Baseline: 1477 passed, 36 skipped. Final: 1570 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
 - Retry safety: the stream slot and the leg status result reset their flags at the top of the store callback, because a Firestore transaction can run it more than once (`firestore.ts:88`). A test replays the callback on a stale then a fresh snapshot. Pressing 1 waits at most one second for its record to be written, so tracking cannot delay the bridge; a test with a write that never completes pins this.
 - New files: `services/voice-gateway/test/streamEnd.test.ts` (A1, A2, A3, A4), `services/telephony/test/emergencyLegs.test.ts` (A5), `services/telephony/test/voiceContract.test.ts` (A8).
 - Extended: `services/telephony/test/bridge.test.ts` (A4 reconnect and breaker, A6, A7), `packages/core/test/missedCheckIn.test.ts` (A4).
@@ -60,6 +60,11 @@ See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `pac
 - B2 rework: one `start` per socket; no slot is taken, and nothing is written, if the socket ended before the slot write decided; the end reason (stop vs drop) is carried through admission; the ending is written with `conversation.stream` (slot number, new optional field in `model.ts`), so a reconnect records its own drop, a Twilio `stop` stays `resident`, and an older stream's late finish never replaces a newer stream's ending. Six tests failed against the previous `session.ts` (checked by reverting it).
 - Callback lookup: legs are found by recipient plus attempt id, so a recipient whose number changed between attempts (two legs) gets the new leg's callback recorded. The route logs `stale` for a callback that matches no leg of its attempt. Failing first.
 - Known gap: a stale placement write is not logged (`CallDeps` has no logger).
+
+## Review round 3 and fixes
+- Blocker 1 (after-stream not bound to a stream): the URL telephony renders carries `&stream=N` (signed by Twilio with the rest of the URL); `handlePostStreamTwiml(deps, ids, N)` uses only an ending with `stream >= N`, polls up to ten times 200 ms apart when it is missing (`deps.sleep` injectable), then treats a missing ending as a drop. Older URLs and endings without `stream` keep the old behaviour. Failing first: stamped URL, wait-then-use, never-arrives reconnect, initial URL.
+- Blocker 2 (stale finish): staleness is decided inside the store write before anything is written; a stale finish changes no conversation field, transcript or `analysisPending`, requests no analysis and makes no no-response case; the case id is attached only while no later stream has ended. Its own recording (named `-sN.wav`) and the breaker report are still done. Failing first: both late-finish tests.
+- Left as it is: if a no-response case was made and a newer stream then ended, the case exists but is not attached to the call.
 
 ## Known limitations and deferred
 - A transfer task that dies after Twilio accepted a call and before the call id is written can still ring that leg twice. Delivery stays at-least-once. `placeCall` timeout reconciliation remains deferred.

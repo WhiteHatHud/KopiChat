@@ -982,14 +982,18 @@ export class VoiceCallSession {
     let saved = false;
     try {
       const org = this.resident ? await this.deps.store.getOrganization(this.resident.orgId) : null;
-      const updated = await this.deps.store.updateCall(ids.residentId, ids.callId, (c): CallRecord => {
+      let stale = false;
+      const updated = await this.deps.store.updateCall(ids.residentId, ids.callId, (c): CallRecord | null => {
+        // Decided on the current record before anything is written: a later stream has already
+        // ended, so this stream's late finish writes nothing to the conversation, transcript or analysis flag.
+        stale = (c.conversation?.stream ?? 0) > this.streamNo;
+        if (stale) return null;
         const checks = addEndChecks(c.conversation?.endChecks, this.endChecks);
         const keep = !checkCallMediaExpiry(c, org?.callMediaRetention, new Date(at)).expired;
         return {
           ...c,
           ...(keep ? { transcript } : {}),
-          // A later stream's ending stays when this stream's finish arrives after it.
-          conversation: (c.conversation?.stream ?? 0) > this.streamNo ? c.conversation : {
+          conversation: {
             endedBy: reason,
             at,
             stream: this.streamNo,
@@ -999,14 +1003,17 @@ export class VoiceCallSession {
           analysisPending: keep,
         };
       });
-      saved = updated.analysisPending;
+      saved = !stale && updated.analysisPending;
     } catch (err) {
       this.deps.log.error({ ...ids, err: (err as Error).message }, 'failed to save transcript');
     }
     if (saved && this.silenceEscalated && this.resident && this.deps.noResponse && (reason === 'silent_after_greeting' || reason === 'stopped_responding')) {
       try {
         const noResponseCaseId = await this.deps.noResponse.flag({ resident: this.resident, kind: reason, at });
-        await this.deps.store.updateCall(ids.residentId, ids.callId, (c) => ({ ...c, conversation: { ...c.conversation!, noResponseCaseId } }));
+        // Attached only while this stream's ending is still the latest.
+        await this.deps.store.updateCall(ids.residentId, ids.callId, (c) =>
+          (c.conversation?.stream ?? 0) > this.streamNo ? null : { ...c, conversation: { ...c.conversation!, noResponseCaseId } },
+        );
       } catch (err) {
         // The saved escalation marker lets post-call analysis make the flag if this write failed.
         this.deps.log.error({ ...ids, err: (err as Error).message }, 'failed to flag the unanswered checks');

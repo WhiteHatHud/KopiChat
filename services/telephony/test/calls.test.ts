@@ -358,7 +358,7 @@ describe('executeOutboundCall', () => {
     expect(twiml).toContain('<Parameter name="callId" value="2026-10-02-0"/>');
     expect(call.streamToken).toMatch(/^token-/);
     expect(twiml).toContain(`<Parameter name="streamToken" value="${call.streamToken}"/>`);
-    expect(twiml).toContain(`<Redirect method="POST">${BASE_URL}/twilio/after-stream?residentId=res-1&amp;callId=2026-10-02-0</Redirect>`);
+    expect(twiml).toContain(`<Redirect method="POST">${BASE_URL}/twilio/after-stream?residentId=res-1&amp;callId=2026-10-02-0&amp;stream=1</Redirect>`);
   });
 
   it('keeps the stream token when a stale lease is taken over', async () => {

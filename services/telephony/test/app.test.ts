@@ -216,6 +216,21 @@ describe('emergency routes', () => {
     expect((await app.inject({ method: 'POST', url: '/tasks/emergency-transfer', headers: auth, payload: IDS })).statusCode).toBe(503);
   });
 
+  it('passes the stream number in the after-stream URL to the handler', async () => {
+    const { app, store } = setup();
+    await store.createResident(resident('res-1'));
+    await store.createCallIfAbsent({
+      id: '2026-10-02-0', residentId: 'res-1', source: 'live', status: 'in_progress', channel: 'pstn', startedAt: NOW.toISOString(),
+      analysisPending: false, createdAt: NOW.toISOString(), providerCallId: 'CA1', streams: 1,
+      conversation: { endedBy: 'agent', at: NOW.toISOString(), stream: 1 },
+    });
+    const ok = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&stream=1', { CallSid: 'CA1' }));
+    expect(ok.body).toBe('<Response><Hangup/></Response>');
+    // A stream number that is not a small integer is read as no stream number at all.
+    const junk = await app.inject(twilioPost('/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&stream=abc', { CallSid: 'CA1' }));
+    expect(junk.body).toBe('<Response><Hangup/></Response>');
+  });
+
   it('serves signed TwiML for after-stream, alert responses and hold', async () => {
     const { app } = await withEmergency();
     const after = await app.inject(twilioPost(`/twilio/after-stream?${qs}`, { CallSid: 'CA1' }));

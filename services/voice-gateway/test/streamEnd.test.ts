@@ -300,11 +300,48 @@ describe('A4: why a stream ended (ADR 0006)', () => {
       await vi.waitFor(async () => expect((await calls(ctx)).conversation?.endedBy).toBe('resident'));
     });
 
-    it('does not let a late finish from an older stream replace a newer stream’s ending', async () => {
+    const newer = {
+      streams: 2,
+      transcript: [{ speaker: 'agent' as const, text: 'newer stream words', startMs: 0, endMs: 900 }],
+      analysisPending: true,
+      conversation: { endedBy: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', stream: 2, noResponseEscalated: true, noResponseCaseId: 'newer-case' },
+    };
+
+    it('does not let a late finish from an older stream change anything a newer stream wrote', async () => {
       const ctx = await setup();
+      const analysis = { request: vi.fn(async () => {}) };
+      const noResponse = { flag: vi.fn(async () => 'stale-case') };
+      Object.assign(ctx.deps, { analysis, noResponse });
       await ctx.session.onMessage(startMessage());
+      ctx.live.last.h.inputTranscript('older stream words');
+      (ctx.session as unknown as { silenceEscalated: boolean }).silenceEscalated = true;
+      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, ...newer }));
+      const before = await calls(ctx);
+      await ctx.session.finish('silent_after_greeting');
+      const after = await calls(ctx);
+      expect(after.conversation).toEqual(before.conversation);
+      expect(after.transcript).toEqual(before.transcript);
+      expect(after.analysisPending).toBe(true);
+      expect(analysis.request).not.toHaveBeenCalled();
+      expect(noResponse.flag).not.toHaveBeenCalled();
+      expect(await ctx.store.listCasesByResident(IDS.residentId)).toEqual([]);
+      // The recording is named for its own stream, so it is still kept.
+      expect(ctx.recordings.saved[0]!.path).toContain('-s1.wav');
+    });
+
+    it('does not attach its no-response case to a newer stream’s ending', async () => {
+      const ctx = await setup();
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      Object.assign(ctx.deps, { noResponse: { flag: vi.fn(async () => (await gate, 'late-case')) } });
+      await ctx.session.onMessage(startMessage());
+      (ctx.session as unknown as { silenceEscalated: boolean }).silenceEscalated = true;
+      const finishing = ctx.session.finish('silent_after_greeting');
+      await vi.waitFor(async () => expect((await calls(ctx)).conversation?.endedBy).toBe('silent_after_greeting'));
+      // A newer stream ends while the case is being made.
       await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, streams: 2, conversation: { endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2 } }));
-      await ctx.session.onSocketClosed();
+      release();
+      await finishing;
       expect((await calls(ctx)).conversation).toEqual({ endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2 });
     });
 

@@ -30,6 +30,8 @@ import type { TelephonyConfig } from './config.js';
 import { renderCheckInTwiml, TelephonyError, type TelephonyProvider } from './twilio.js';
 
 export interface CallDeps {
+  /** Waits between reads when a stream's ending has not been written yet. Overridable for tests. */
+  sleep?: (ms: number) => Promise<void>;
   store: Store;
   queue: TaskQueue;
   telephony: TelephonyProvider;
@@ -490,7 +492,7 @@ export async function executeOutboundCall(deps: CallDeps, input: PlaceCallInput,
         preferredName: latest.preferredName,
         streamUrl: deps.config.voiceStreamUrl,
         streamToken,
-        afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query}`,
+        afterStreamUrl: `${deps.config.publicBaseUrl}/twilio/after-stream?${query}&stream=1`,
         sayVoice: deps.config.sayVoice,
       }),
       statusCallbackUrl: `${deps.config.publicBaseUrl}/twilio/status?${query}`,
