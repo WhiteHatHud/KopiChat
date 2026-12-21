@@ -85,3 +85,53 @@ describe('signalKey', () => {
     expect(c!.signalKeys).toBeUndefined();
   });
 });
+
+describe('signalKey with cases that close', () => {
+  const close = (store: MemoryStore, id: string) => store.mutateCase(id, (c) => ({ case: { ...c, status: 'closed' } as StoredCase, events: [] }));
+
+  it('saves a new case, carrying the key, when staff close the selected one between listing and the transaction', async () => {
+    const store = new MemoryStore();
+    await persistImpactSignals(store, resident, [silence], opts('k1'));
+    const list = store.listCasesByResident.bind(store);
+    let closed = false;
+    store.listCasesByResident = async (id) => {
+      const out = await list(id);
+      if (!closed) {
+        closed = true;
+        await close(store, 'case-a');
+      }
+      return out;
+    };
+    const later = { ...silence, detectedAt: new Date(NOW.getTime() + 60000).toISOString() };
+    const { changes } = await persistImpactSignals(store, resident, [later], opts('k2', 'case-b'));
+    const created = (await store.getCase('case-b'))!;
+    expect(created).toMatchObject({ status: 'open', signalKeys: ['k2'] });
+    expect(created.detections).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ type: 'created', caseId: 'case-b' });
+    const old = (await store.getCase('case-a'))!;
+    expect(old.status).toBe('closed');
+    expect(old.signalKeys).toEqual(['k1']);
+    expect(old.detections).toHaveLength(1);
+  });
+
+  it('a replay after the original case closed creates and merges nothing', async () => {
+    const store = new MemoryStore();
+    await persistImpactSignals(store, resident, [silence], opts('k1'));
+    await close(store, 'case-a');
+    const again = await persistImpactSignals(store, resident, [silence], opts('k1', 'case-z'));
+    expect(await store.listCasesByResident('res-1')).toHaveLength(1);
+    expect((await store.getCase('case-a'))!.detections).toHaveLength(1);
+    expect(await store.getCase('case-z')).toBeNull();
+    expect(again.changes[0]!.caseId).toBe('case-a');
+  });
+
+  it('a replay after the original case closed and another opened merges nothing into the new one', async () => {
+    const store = new MemoryStore();
+    await persistImpactSignals(store, resident, [silence], opts('k1'));
+    await close(store, 'case-a');
+    await persistImpactSignals(store, resident, [silence], opts('k2', 'case-b'));
+    await persistImpactSignals(store, resident, [silence], opts('k1', 'case-z'));
+    expect((await store.getCase('case-b'))!.detections).toHaveLength(1);
+    expect(await store.listCasesByResident('res-1')).toHaveLength(2);
+  });
+});

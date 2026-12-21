@@ -205,10 +205,14 @@ function decideAfterStream(
 
 const TIMED_OUT = Symbol('timed out');
 
-/** Waits for `work` for at most `ms`; the work carries on after that and its outcome is ignored. */
+/** Waits for `work` for at most `ms`; the work carries on after that and its outcome is ignored. A rejection counts as not finishing. */
 async function within<T>(ms: number, work: Promise<T>): Promise<T | typeof TIMED_OUT> {
   let timer: NodeJS.Timeout | undefined;
-  const out = await Promise.race([work, new Promise<typeof TIMED_OUT>((resolve) => (timer = setTimeout(() => resolve(TIMED_OUT), Math.max(1, ms))))]);
+  // A rejection is as unknown as a timeout: the caller treats both the same way.
+  const out = await Promise.race([
+    work.catch((): typeof TIMED_OUT => TIMED_OUT),
+    new Promise<typeof TIMED_OUT>((resolve) => (timer = setTimeout(() => resolve(TIMED_OUT), Math.max(1, ms)))),
+  ]);
   clearTimeout(timer);
   return out;
 }
@@ -245,25 +249,30 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
   const mono = deps.monotonicMs ?? (() => performance.now());
   const deadline = mono() + (deps.afterStreamDeadlineMs ?? MAX_HANDLER_MS);
   const left = () => deadline - mono();
+  const conference = () =>
+    '<Response><Dial><Conference startConferenceOnEnter="false" endConferenceOnExit="true" beep="false" ' +
+    `waitUrl="${escapeTwimlText(`${deps.config.publicBaseUrl}/twilio/hold?${query(ids)}`)}" waitMethod="POST">` +
+    `${escapeTwimlText(buildEmergencyRoomName(ids))}</Conference></Dial></Response>`;
   // An unknown state is never answered with a hang-up while a deferral is left: an emergency that
   // committed meanwhile would be cut off. The request comes back to this decision, signed with the
   // rest of its URL, and only the last one gives up.
-  const uncertain = () =>
-    deferred < MAX_DEFERRALS
+  // An emergency seen by any read, or by the transaction, outlives a stalled or failed commit: it
+  // is kept here, and always wins.
+  let emergencySeen = false;
+  const uncertain = (): string =>
+    emergencySeen
+      ? conference()
+      : deferred < MAX_DEFERRALS
       ? '<Response><Pause length="1"/><Redirect method="POST">' +
         escapeTwimlText(
           `${deps.config.publicBaseUrl}/twilio/after-stream?${query(ids)}${attemptId !== undefined ? `&attempt=${encodeURIComponent(attemptId)}` : ''}&deferred=${deferred + 1}`,
         ) +
         '</Redirect></Response>'
       : `<Response>${renderSay(deps, "I'm sorry, we're having a technical problem, so we can't talk right now. Goodbye.")}<Hangup/></Response>`;
-  const conference = () =>
-    '<Response><Dial><Conference startConferenceOnEnter="false" endConferenceOnExit="true" beep="false" ' +
-    `waitUrl="${escapeTwimlText(`${deps.config.publicBaseUrl}/twilio/hold?${query(ids)}`)}" waitMethod="POST">` +
-    `${escapeTwimlText(buildEmergencyRoomName(ids))}</Conference></Dial></Response>`;
-
   const first = await within(left(), deps.store.getCall(ids.residentId, ids.callId));
   if (first === TIMED_OUT) return uncertain();
   if (!first) return HANGUP;
+  if (first.emergency) emergencySeen = true;
   let call: CallRecord = first;
   // Never limited, delayed or waited for.
   if (call.emergency) return conference();
@@ -298,18 +307,25 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
   const canStream = !!deps.config.voiceStreamUrl && !!call.streamToken;
 
   let decided: Decision | undefined;
+  let notifySeen: () => void = () => {};
   let streamToken = call.streamToken;
   const newId = deps.newToken();
+  const seen = new Promise<'seen'>((resolve) => (notifySeen = () => resolve('seen')));
   const written = await within(
     left(),
-    deps.store.updateCall(ids.residentId, ids.callId, (c) => {
+    Promise.race([seen, deps.store.updateCall(ids.residentId, ids.callId, (c) => {
+      if (c.emergency) {
+        emergencySeen = true;
+        notifySeen();
+      }
       const r = decideAfterStream(c, { ...(attemptId !== undefined ? { attemptId } : {}), residentOk, down: isDown, canStream, newId, now: deps.now().toISOString() });
       decided = r.decision;
       streamToken = c.streamToken;
       return r.next;
-    }),
+    })]),
   );
-  if (written === TIMED_OUT || !decided) return uncertain();
+  if (emergencySeen) return conference();
+  if (written === TIMED_OUT || written === 'seen' || !decided) return uncertain();
   const d: Decision = decided;
   const latest = written;
 

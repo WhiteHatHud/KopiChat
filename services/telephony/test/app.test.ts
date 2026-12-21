@@ -272,3 +272,113 @@ describe('emergency routes', () => {
     }
   });
 });
+
+describe('after-stream when the store misbehaves', () => {
+  const PATH = '/twilio/after-stream?residentId=res-1&callId=2026-10-02-0&attempt=att-1';
+  const never = () => new Promise<never>(() => {});
+  const EMERGENCY = { at: NOW.toISOString(), caseId: 'case-1' };
+
+  async function fresh(withEmergency = false) {
+    const ctx = makeDeps({ voiceStreamUrl: 'wss://gw.example/twilio/stream' });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    ctx.deps.sleep = async () => {};
+    await ctx.store.createResident(resident('res-1'));
+    await ctx.store.createCallIfAbsent({
+      id: '2026-10-02-0', residentId: 'res-1', source: 'live', status: 'in_progress', channel: 'pstn', startedAt: NOW.toISOString(),
+      analysisPending: false, createdAt: NOW.toISOString(), providerCallId: 'CA1', streams: 1, streamToken: 'tok', attempt: 0, localDate: '2026-10-02',
+      connection: { attempts: 1, currentId: 'att-1', admittedId: 'att-1', reservedAt: NOW.toISOString() },
+      conversation: { endedBy: 'stream_dropped', at: NOW.toISOString(), stream: 1, attemptId: 'att-1' },
+      ...(withEmergency ? { emergency: EMERGENCY } : {}),
+    });
+    const app = createTelephonyServer({ ...ctx.deps, verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN });
+    return { ...ctx, app };
+  }
+  const post = (app: Awaited<ReturnType<typeof fresh>>['app'], path = PATH) => app.inject(twilioPost(path, { CallSid: 'CA1' }));
+  const redirect = (body: string) => /<Redirect[^>]*>([^<]*)</.exec(body)?.[1]?.replace(/&amp;/g, '&');
+
+  it('bridges the conference when the transaction saw the emergency but its commit never completes', async () => {
+    const { app, store } = await fresh(true);
+    const real = store.getCall.bind(store);
+    let stale = true;
+    store.getCall = async (r, c) => {
+      const rec = await real(r, c);
+      if (stale && rec) {
+        stale = false;
+        const { emergency: _e, ...rest } = rec;
+        return rest;
+      }
+      return rec;
+    };
+    const update = store.updateCall.bind(store);
+    store.updateCall = ((r: string, c: string, fn: Parameters<typeof update>[2]) => {
+      void update(r, c, fn);
+      return never();
+    }) as typeof update;
+    const res = await post(app, `${PATH}&deferred=2`);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('<Conference');
+  });
+
+  it('bridges the conference when the transaction saw the emergency and then rejects', async () => {
+    const { app, store } = await fresh(true);
+    const real = store.getCall.bind(store);
+    let stale = true;
+    store.getCall = async (r, c) => {
+      const rec = await real(r, c);
+      if (stale && rec) {
+        stale = false;
+        const { emergency: _e, ...rest } = rec;
+        return rest;
+      }
+      return rec;
+    };
+    store.updateCall = (async (r: string, c: string, fn: (x: never) => unknown) => {
+      fn((await real(r, c)) as never);
+      throw new Error('commit failed');
+    }) as typeof store.updateCall;
+    const res = await post(app, `${PATH}&deferred=2`);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('<Conference');
+  });
+
+  it('defers, rather than returning 500, when a read rejects', async () => {
+    const { app, store } = await fresh();
+    store.getCall = async () => {
+      throw new Error('unavailable');
+    };
+    const res = await post(app);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('<Pause');
+    expect(redirect(res.body)).toContain('deferred=1');
+    expect(redirect(res.body)).toContain('attempt=att-1');
+  });
+
+  it('defers when the resident read rejects, and when the transaction rejects', async () => {
+    const a = await fresh();
+    a.store.getResident = async () => {
+      throw new Error('unavailable');
+    };
+    expect(redirect((await post(a.app)).body)).toContain('deferred=1');
+    const b = await fresh();
+    b.store.updateCall = async () => {
+      throw new Error('aborted');
+    };
+    const res = await post(b.app);
+    expect(res.statusCode).toBe(200);
+    expect(redirect(res.body)).toContain('deferred=1');
+    expect(b.queue.tasks).toHaveLength(0);
+  });
+
+  it('gives the no-promise apology after the last deferral, and reads a bad deferred count as none', async () => {
+    const { app, store } = await fresh();
+    store.getCall = async () => {
+      throw new Error('unavailable');
+    };
+    const last = await post(app, `${PATH}&deferred=2`);
+    expect(last.body).toContain('technical problem');
+    expect(last.body).not.toContain('<Redirect');
+    for (const bad of ['9', '-1', 'x', '1.5', '']) {
+      expect(redirect((await post(app, `${PATH}&deferred=${bad}`)).body)).toContain('deferred=1');
+    }
+  });
+});

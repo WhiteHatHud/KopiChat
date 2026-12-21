@@ -34,25 +34,52 @@ export function hashOutboxKey(idempotencyKey: string): string {
   return createHash('sha256').update(idempotencyKey).digest('hex');
 }
 
-async function mergeKeyed(
-  store: Store,
-  resident: Resident,
-  d: Detection,
-  opts: RecordDetectionsOptions,
-  caseId: string,
-  key: string,
-): Promise<CaseChange> {
-  let change: CaseChange | undefined;
-  await store.mutateCase(caseId, (current) => {
-    const r = mergeSignalsIntoCases([current], [d], opts.newId);
-    change = r.changes[0];
-    if ((current.signalKeys ?? []).includes(key)) return { case: current, events: [] };
-    const merged = r.cases.find((c) => c.id === current.id) ?? r.cases[0]!;
-    const next = { ...current, ...merged, signalKeys: [...(current.signalKeys ?? []), key] };
-    if (!merged.staffUrgency) delete next.staffUrgency;
-    return { case: next, events: [] };
-  });
-  return change!;
+/**
+ * Applies one signal under a key (see `RecordDetectionsOptions.signalKey`). The key is looked for in
+ * every case of the resident, closed ones too, so a replay after the case was closed applies nothing.
+ * The change returned always names a case that exists: if the case chosen is closed before the
+ * transaction reads it, the signal goes to a new case that carries the key, and the closed one is
+ * left alone.
+ */
+async function persistKeyed(store: Store, resident: Resident, d: Detection, opts: RecordDetectionsOptions, key: string): Promise<CaseChange> {
+  for (let round = 0; round < 5; round++) {
+    const all = await store.listCasesByResident(resident.id);
+    const done = all.find((c) => c.signalKeys?.includes(key));
+    if (done) {
+      // A replay: nothing is written. If this key made the case, say so again so its alerts are composed again.
+      const { changes: [replay] } = mergeSignalsIntoCases([], [d], () => done.id);
+      if (done.signalKeys![0] === key) return replay!;
+      const { changes: [merged] } = mergeSignalsIntoCases([done], [d], opts.newId);
+      return merged!;
+    }
+    const open = all.find((c) => c.rule === d.rule && c.status !== 'closed');
+    if (!open) {
+      const { cases, changes: [change] } = mergeSignalsIntoCases([], [d], opts.newId);
+      if (await store.createCaseIfAbsent({ ...cases[0]!, orgId: resident.orgId, signalKeys: [key] })) return change!;
+      continue; // the id or the case was taken meanwhile: look again
+    }
+    let change: CaseChange | undefined;
+    let created: Case | undefined;
+    await store.mutateCase(open.id, (current) => {
+      change = undefined;
+      created = undefined;
+      if ((current.signalKeys ?? []).includes(key)) {
+        change = mergeSignalsIntoCases([current], [d], opts.newId).changes[0];
+        return { case: current, events: [] };
+      }
+      const r = mergeSignalsIntoCases([current], [d], opts.newId);
+      change = r.changes[0];
+      created = r.cases.find((c) => c.id !== current.id);
+      if (created) return { case: current, events: [] }; // closed under us: it receives nothing
+      const merged = r.cases[0]!;
+      const next = { ...current, ...merged, signalKeys: [...(current.signalKeys ?? []), key] };
+      if (!merged.staffUrgency) delete next.staffUrgency;
+      return { case: next, events: [] };
+    });
+    if (!created) return change!;
+    if (await store.createCaseIfAbsent({ ...created, orgId: resident.orgId, signalKeys: [key] })) return change!;
+  }
+  throw new Error('Could not apply the signal: the cases kept changing');
 }
 
 /**
@@ -66,31 +93,15 @@ export async function persistImpactSignals(
 ): Promise<RecordDetectionsResult> {
   const changes: CaseChange[] = [];
   for (const d of detections) {
-    const key = opts.signalKey;
+    if (opts.signalKey) {
+      changes.push(await persistKeyed(store, resident, d, opts, opts.signalKey));
+      continue;
+    }
     const open = (await store.listCasesByResident(resident.id)).find((c) => c.rule === d.rule && c.status !== 'closed');
     if (!open) {
       const { cases, changes: [change] } = mergeSignalsIntoCases([], [d], opts.newId);
-      if (!key) {
-        await store.putCase({ ...cases[0]!, orgId: resident.orgId });
-        changes.push(change!);
-        continue;
-      }
-      const fresh = { ...cases[0]!, orgId: resident.orgId, signalKeys: [key] };
-      if (await store.createCaseIfAbsent(fresh)) {
-        changes.push(change!);
-        continue;
-      }
-      // Lost the race, or this key already made the case: apply to whatever is open now, if anything.
-      const now = (await store.listCasesByResident(resident.id)).find((c) => c.rule === d.rule && c.status !== 'closed');
-      if (!now) {
-        changes.push(change!);
-        continue;
-      }
-      changes.push(await mergeKeyed(store, resident, d, opts, now.id, key));
-      continue;
-    }
-    if (key) {
-      changes.push(await mergeKeyed(store, resident, d, opts, open.id, key));
+      await store.putCase({ ...cases[0]!, orgId: resident.orgId });
+      changes.push(change!);
       continue;
     }
     let change: CaseChange | undefined;
