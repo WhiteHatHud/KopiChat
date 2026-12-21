@@ -36,7 +36,7 @@ Twilio documents that Media Streams handshakes carry `X-Twilio-Signature`. It do
 See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `packages/core/src/missedCheckIn.ts`, `services/voice-gateway/src/session.ts`, `services/telephony/src/bridge.ts`, `services/telephony/src/app.ts`. Everything else is tests and docs.
 
 ## Tests
-- Baseline: 1477 passed, 36 skipped. Final: 1636 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
+- Baseline: 1477 passed, 36 skipped. Final: 1656 passed, 36 skipped (no new skips). `npm run check` and `npm run build` pass; `npm run build -w @kopichat/web` also passes.
 - Retry safety: the stream slot and the leg status result reset their flags at the top of the store callback, because a Firestore transaction can run it more than once (`firestore.ts:88`). A test replays the callback on a stale then a fresh snapshot. Pressing 1 waits at most one second for its record to be written, so tracking cannot delay the bridge; a test with a write that never completes pins this.
 - New files: `services/voice-gateway/test/streamEnd.test.ts` (A1, A2, A3, A4), `services/telephony/test/emergencyLegs.test.ts` (A5), `services/telephony/test/voiceContract.test.ts` (A8).
 - Extended: `services/telephony/test/bridge.test.ts` (A4 reconnect and breaker, A6, A7), `packages/core/test/missedCheckIn.test.ts` (A4).
@@ -84,8 +84,11 @@ See `git diff --stat 01fd88d..HEAD`. Source: `packages/store/src/model.ts`, `pac
 - Emergency observed anywhere (read or transaction callback) is kept in handler state and wins over a stalled or failed commit; rejected reads/transactions defer instead of 500. Route tests in `services/telephony/test/app.test.ts`.
 - S2 keyed persistence: key checked across all the resident's cases (closed too); a case closed under the transaction gets a new keyed case; the change always names an existing case.
 
-## Round 8 (design only)
-- ADR 0008, section "Round 8: atomic signal ownership": a `signalClaims/{sha256(orgId|residentId|source|callId|attemptId)}` collection plus one `Store.applyKeyedSignal` transaction (claim, case, outbox together; replay returns the stored case and entries). Replaces `signalKeys`, `persistKeyed` and `createCaseIfAbsent`. Awaiting Opus review before implementation. No code changed.
+## Round 8: atomic signal ownership (implemented)
+- `signalClaims/{sha256(orgId|residentId|source|callId|attemptId)}` plus `Store.applyKeyedSignal`: claim, case and outbox entries commit in one transaction; a replay writes nothing and returns the stored case and entries. Equality-only queries (`open`, then `in_progress`), so no index and no `firestore.indexes.json` change.
+- Removed `StoredCase.signalKeys`, `persistKeyed`, `createCaseIfAbsent`, `derivedIds`. Added `Store.getSignalClaim`, `silenceClaimFor`, `buildSignalClaimId`.
+- Gateway `flag` takes `claim`; the analyzer's silence backstop uses the same claim; after-stream has `onDiagnostic` (`timeout` versus `store_error`).
+- **Not exercised:** the Firestore implementation (no emulator run). Follow-up: an emulator-gated contract test.
 
 ## Known limitations and deferred
 - A transfer task that dies after Twilio accepted a call and before the call id is written can still ring that leg twice. Delivery stays at-least-once. `placeCall` timeout reconciliation remains deferred.

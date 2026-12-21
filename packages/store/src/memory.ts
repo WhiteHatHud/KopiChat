@@ -1,6 +1,7 @@
 import { createHealthyBreaker, initMonthlyBudget, type GatewayBreaker, type SpendLedger } from '@kopichat/core';
 import { buildMembershipKey, sortMembersByJoinDate, type AuditEntry, type Invitation, type Membership, type Organization } from './accounts.js';
-import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, OutboxStatus, Resident, StoredCase } from './model.js';
+import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, OutboxStatus, Resident, SignalClaim, StoredCase } from './model.js';
+import { changeFromClaim, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
 import { compareScanCursor } from './retention.js';
 import { NotFoundError, type AccountStore, type CaseMutation, type ListCallsOptions, type Roster, type Store } from './types.js';
 
@@ -18,6 +19,7 @@ export class MemoryStore implements Store, AccountStore {
   private cases = new Map<string, StoredCase>();
   private events = new Map<string, CaseEvent>();
   private outbox = new Map<string, OutboxEntry>();
+  private claims = new Map<string, SignalClaim>();
   private ledgers = new Map<string, SpendLedger>();
   private breaker: GatewayBreaker | null = null;
 
@@ -114,10 +116,35 @@ export class MemoryStore implements Store, AccountStore {
     this.cases.set(c.id, clone(c));
   }
 
-  async createCaseIfAbsent(c: StoredCase): Promise<boolean> {
-    if (this.cases.has(c.id)) return false;
-    this.cases.set(c.id, clone(c));
-    return true;
+  // No await between the reads and the writes, so this is atomic like the rest of this store.
+  async applyKeyedSignal(i: KeyedSignalInput): Promise<KeyedSignalResult> {
+    const existing = this.claims.get(i.claimId);
+    if (existing) {
+      return {
+        caseId: existing.caseId,
+        change: changeFromClaim(existing, i.detection),
+        replayed: true,
+        outbox: existing.outboxIds.flatMap((id) => (this.outbox.has(id) ? [clone(this.outbox.get(id)!)] : [])),
+      };
+    }
+    const mine = [...this.cases.values()].filter((c) => c.residentId === i.residentId && c.rule === i.detection.rule);
+    const open = mine.find((c) => c.status === 'open') ?? mine.find((c) => c.status === 'in_progress') ?? null;
+    const plan = planKeyedSignal(open ? clone(open) : null, i);
+    if (plan.isNew && this.cases.has(plan.next.id)) throw new Error(`Case ${plan.next.id} already exists`);
+    this.cases.set(plan.next.id, clone(plan.next));
+    for (const e of plan.entries) if (!this.outbox.has(e.id)) this.outbox.set(e.id, clone(e));
+    this.claims.set(plan.claim.id, clone(plan.claim));
+    return {
+      caseId: plan.next.id,
+      change: plan.change,
+      replayed: false,
+      outbox: plan.entries.map((e) => clone(this.outbox.get(e.id)!)),
+    };
+  }
+
+  async getSignalClaim(id: string): Promise<SignalClaim | null> {
+    const c = this.claims.get(id);
+    return c ? clone(c) : null;
   }
 
   async listOpenCases(orgId: string): Promise<StoredCase[]> {

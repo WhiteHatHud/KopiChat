@@ -1,4 +1,4 @@
-import type { CallRecord } from '@kopichat/store';
+import { buildSignalClaimId, silenceClaimFor, type CallRecord } from '@kopichat/store';
 import { classifyMissedAttempt } from '@kopichat/core';
 import { describe, expect, it, vi } from 'vitest';
 import { VoiceCallSession } from '../src/session.js';
@@ -484,6 +484,11 @@ describe('ADR 0008: admission by attempt', () => {
 
 describe('ADR 0008: the no-response alert', () => {
   const handler = (ctx: Awaited<ReturnType<typeof setup>>) => new SilenceEscalationHandler({ store: ctx.store, appBaseUrl: 'https://app.example', newId: () => 'unused' });
+  const escalateWith = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+    await ctx.session.onMessage(startMessage());
+    (ctx.session as unknown as { silenceEscalated: boolean }).silenceEscalated = true;
+    await ctx.session.finish('silent_after_greeting');
+  };
   const escalate = async (ctx: Awaited<ReturnType<typeof setup>>) => {
     Object.assign(ctx.deps, { noResponse: handler(ctx) });
     await ctx.session.onMessage(startMessage());
@@ -508,10 +513,80 @@ describe('ADR 0008: the no-response alert', () => {
   it('writes one case when the same attempt’s alert is raised twice at once', async () => {
     const ctx = await setup();
     const h = handler(ctx);
-    const input = { resident: (await ctx.store.getResident(IDS.residentId))!, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', idempotencyKey: `${IDS.residentId}|${IDS.callId}|att-1` };
+    const input = { resident: (await ctx.store.getResident(IDS.residentId))!, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', claim: { callId: IDS.callId, attemptId: 'att-1' } };
     const [a, b] = await Promise.all([h.flag(input), h.flag(input)]);
     expect(a).toBe(b);
     expect(await ctx.store.listCasesByResident(IDS.residentId)).toHaveLength(1);
+  });
+
+  const claimFor = (attemptId: string) => buildSignalClaimId({ orgId: 'org-1', residentId: IDS.residentId, ...silenceClaimFor({ callId: IDS.callId, attemptId }) });
+  const pendingCount = async (ctx: Awaited<ReturnType<typeof setup>>) => (await ctx.store.listPendingOutbox(1000)).length;
+
+  it('a superseded attempt produces no claim, no case change and no outbox entry, through the session', async () => {
+    const ctx = await setup();
+    Object.assign(ctx.deps, { noResponse: handler(ctx) });
+    await ctx.session.onMessage(startMessage());
+    (ctx.session as unknown as { silenceEscalated: boolean }).silenceEscalated = true;
+    // A newer attempt took over the call before this stream's finish.
+    await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({
+      ...c,
+      streams: 2,
+      connection: { attempts: 2, currentId: 'att-2', successorOf: 'att-1', admittedId: 'att-2', reservedAt: '2026-10-02T01:08:00.000Z' },
+      conversation: { endedBy: 'stream_dropped', at: '2026-10-02T01:08:30.000Z', stream: 2, attemptId: 'att-2' },
+    }));
+    await ctx.session.finish('silent_after_greeting');
+    expect(await ctx.store.listCasesByResident(IDS.residentId)).toEqual([]);
+    expect(await ctx.store.getSignalClaim(claimFor('att-1'))).toBeNull();
+    expect(await ctx.store.getSignalClaim(claimFor('att-2'))).toBeNull();
+    expect(await pendingCount(ctx)).toBe(0);
+  });
+
+  it('leaves no case id, no claim and nothing half-written when the store fails, and logs ids only', async () => {
+    const ctx = await setup();
+    Object.assign(ctx.deps, { noResponse: handler(ctx) });
+    ctx.store.applyKeyedSignal = async () => {
+      throw new Error('contention exhausted');
+    };
+    await escalateWith(ctx);
+    expect((await calls(ctx)).conversation).toMatchObject({ noResponseEscalated: true, silenceAlertAttemptId: 'att-1' });
+    expect((await calls(ctx)).conversation?.noResponseCaseId).toBeUndefined();
+    expect(await ctx.store.listCasesByResident(IDS.residentId)).toEqual([]);
+    expect(await pendingCount(ctx)).toBe(0);
+    const line = ctx.logged.find((l) => /failed to flag/.test(String(l.msg)));
+    expect(line).toBeDefined();
+    expect(JSON.stringify(line)).not.toMatch(/\+65/);
+  });
+
+  it('claims a legacy call by its stream, the same id the analyzer derives', async () => {
+    const ctx = await setup({ call: { connection: undefined } });
+    Object.assign(ctx.deps, { noResponse: handler(ctx) });
+    await ctx.session.onMessage(startMessage({ attemptId: '' }));
+    (ctx.session as unknown as { silenceEscalated: boolean }).silenceEscalated = true;
+    await ctx.session.finish('silent_after_greeting');
+    const ending = (await calls(ctx)).conversation!;
+    expect(ending.attemptId).toBeUndefined();
+    const fromRecord = silenceClaimFor({ callId: IDS.callId, ...(ending.stream !== undefined ? { stream: ending.stream } : {}) });
+    expect(fromRecord.attemptId).toBe('s1');
+    expect(await ctx.store.getSignalClaim(claimFor('s1'))).toMatchObject({ caseId: ending.noResponseCaseId });
+  });
+
+  it('leaves the entries pending when the queue fails, and a replay hands them to the queue without new entries', async () => {
+    const ctx = await setup();
+    const tasks: string[] = [];
+    let failing = true;
+    const notifications = { async enqueue(t: { name: string }) { if (failing) throw new Error('queue down'); tasks.push(t.name); return 'created' as const; } };
+    const h = new SilenceEscalationHandler({ store: ctx.store, notifications, appBaseUrl: 'https://app.example', newId: () => 'unused' });
+    const resident = (await ctx.store.getResident(IDS.residentId))!;
+    const input = { resident, kind: 'silent_after_greeting' as const, at: '2026-10-02T01:09:00.000Z', claim: { callId: IDS.callId, attemptId: 'att-1' } };
+    const caseId = await h.flag(input);
+    const entries = await ctx.store.listOutboxByCase(caseId);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((e) => e.status === 'pending')).toBe(true);
+    expect(tasks).toEqual([]);
+    failing = false;
+    expect(await h.flag(input)).toBe(caseId);
+    expect(tasks).toHaveLength(entries.length);
+    expect((await ctx.store.listOutboxByCase(caseId)).length).toBe(entries.length);
   });
 
   it('does not claim the alert again when the ending already holds it', async () => {

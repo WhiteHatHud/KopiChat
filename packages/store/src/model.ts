@@ -443,8 +443,26 @@ export interface StoredCase extends Case {
   closedAt?: string;
   /** Follow-up questions AAC staff asked KopiChat to weave into a later call, newest last. */
   followUps?: FollowUp[];
-  /** Keys of the signals already applied (one per call attempt), so a repeated flag is not merged twice. */
-  signalKeys?: string[];
+}
+
+/**
+ * The authoritative record that a signal was applied (ADR 0008, round 8): it names the case that owns
+ * the signal and the alert entries composed for it, and is written in the same transaction as both.
+ * Server-only (`signalClaims/{id}`).
+ */
+export interface SignalClaim {
+  id: string;
+  orgId: string;
+  residentId: string;
+  source: string;
+  callId: string;
+  attemptId: string;
+  caseId: string;
+  /** The transition as first applied; a replay returns it as it was. */
+  change: { type: 'created' | 'escalated' | 'updated'; from: TriageLevel | null; to: TriageLevel };
+  /** Every entry composed for it, whether or not it existed already. */
+  outboxIds: string[];
+  createdAt: string;
 }
 
 export type CaseEventType =

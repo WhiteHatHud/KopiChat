@@ -1,6 +1,6 @@
 import { ANALYZE_CALL_PATH, SEND_NOTIFICATION_PATH } from '@kopichat/cloud';
-import type { FollowUp, Turn } from '@kopichat/core';
-import { NotFoundError, type StoredCase } from '@kopichat/store';
+import { createSilenceEscalation, type FollowUp, type Turn } from '@kopichat/core';
+import { buildSignalClaimId, NotFoundError, persistImpactSignals, silenceClaimFor, type StoredCase } from '@kopichat/store';
 import { describe, expect, it, vi } from 'vitest';
 import { CallReviewError } from '../src/model.js';
 import { parseReviewTaskPayload, processCallReview, sweepPendingReviews } from '../src/worker.js';
@@ -712,5 +712,64 @@ describe('answer clips from the recording', () => {
     const c = (await store.getCall('res-1', ref.callId))!;
     expect(c.analysis!.clips).toBeUndefined();
     expect(c.analysis!.answers).toHaveLength(1);
+  });
+});
+
+const NOW = new Date('2026-10-02T03:00:00.000Z');
+
+describe('the no-response backstop shares the gateway’s claim (ADR 0008, round 8)', () => {
+  const silent = (extra: Record<string, unknown> = {}) =>
+    call({
+      transcript: [TRANSCRIPT[0]!],
+      conversation: { endedBy: 'silent_after_greeting', at: '2026-10-02T02:05:00.000Z', stream: 2, noResponseEscalated: true, ...extra } as never,
+    });
+  const claimFor = (attemptId: string) => buildSignalClaimId({ orgId: 'org-1', residentId: 'res-1', source: 'silence', callId: ref.callId, attemptId });
+
+  it('applies a missing escalation under the claim for a call from before attempts (stream 2), and the gateway’s later flag replays it', async () => {
+    const { deps, store, notifications } = await setup({ calls: [silent()] });
+    await processCallReview(deps, ref);
+    const claim = await store.getSignalClaim(claimFor('s2'));
+    expect(claim).not.toBeNull();
+    const cases = await store.listCasesByResident('res-1');
+    expect(cases).toHaveLength(1);
+    expect(cases[0]!.id).toBe(claim!.caseId);
+    const sent = notifications.tasks.length;
+    expect(sent).toBeGreaterThan(0);
+    const r = (await store.getResident('res-1'))!;
+    const gateway = await persistImpactSignals(store, r, [createSilenceEscalation('res-1', 'silent_after_greeting', '2026-10-02T02:05:00.000Z')], {
+      now: NOW,
+      newId: () => 'unused',
+      appBaseUrl: 'https://app.example',
+      signalClaim: silenceClaimFor({ callId: ref.callId, attemptId: 's2' }),
+    });
+    expect(gateway.replayed).toBe(true);
+    expect(gateway.changes[0]!.caseId).toBe(cases[0]!.id);
+    expect(await store.listCasesByResident('res-1')).toHaveLength(1);
+  });
+
+  it('uses the attempt id the ending carries, and gateway and analyzer processing at once make one case', async () => {
+    const { deps, store } = await setup({ calls: [silent({ attemptId: 'att-1' })] });
+    const r = (await store.getResident('res-1'))!;
+    const gateway = persistImpactSignals(store, r, [createSilenceEscalation('res-1', 'silent_after_greeting', '2026-10-02T02:05:00.000Z')], {
+      now: NOW,
+      newId: () => 'unused',
+      appBaseUrl: 'https://app.example',
+      signalClaim: silenceClaimFor({ callId: ref.callId, attemptId: 'att-1' }),
+    });
+    await Promise.all([processCallReview(deps, ref), gateway]);
+    expect(await store.listCasesByResident('res-1')).toHaveLength(1);
+    expect(await store.getSignalClaim(claimFor('att-1'))).not.toBeNull();
+    const [c] = await store.listCasesByResident('res-1');
+    const entries = await store.listOutboxByCase(c!.id);
+    expect(new Set(entries.map((e) => e.id)).size).toBe(entries.length);
+  });
+
+  it('keeps a speech-based I1 from the same call out of the claim', async () => {
+    const { deps, store } = await setup({ calls: [call({ transcript: breathless })] });
+    await processCallReview(deps, ref);
+    const [c] = await store.listCasesByResident('res-1');
+    expect(c).toMatchObject({ rule: 'I1' });
+    expect(c!.id).toMatch(/^case-\d+$/); // made by newId: unkeyed
+    for (const a of ['legacy', 's1', 'att-1']) expect(await store.getSignalClaim(claimFor(a))).toBeNull();
   });
 });

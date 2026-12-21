@@ -37,6 +37,8 @@ export interface CallDeps {
   afterStreamDeadlineMs?: number;
   /** Waits between reads when a stream's ending has not been written yet. Overridable for tests. */
   sleep?: (ms: number) => Promise<void>;
+  /** Told when a store call in the after-stream path timed out or failed; never changes the answer. */
+  onDiagnostic?: (d: { reason: 'timeout' | 'store_error'; step: string; error?: string }) => void;
   store: Store;
   queue: TaskQueue;
   telephony: TelephonyProvider;

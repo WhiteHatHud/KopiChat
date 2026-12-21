@@ -1,6 +1,7 @@
 import type { GatewayBreaker, SpendLedger } from '@kopichat/core';
 import type { AuditEntry, Invitation, Membership, Organization } from './accounts.js';
-import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, Resident, StoredCase } from './model.js';
+import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, Resident, SignalClaim, StoredCase } from './model.js';
+import type { KeyedSignalInput, KeyedSignalResult } from './signalClaims.js';
 
 export class NotFoundError extends Error {
   constructor(what: string) {
@@ -49,8 +50,12 @@ export interface Store {
 
   getCase(id: string): Promise<StoredCase | null>;
   putCase(c: StoredCase): Promise<void>;
-  /** Creates the case only if its id is free; false when it already exists (nothing is changed). */
-  createCaseIfAbsent(c: StoredCase): Promise<boolean>;
+  /**
+   * Applies one signal exactly once per claim, in one transaction: the claim, the case it merges into or
+   * opens, and the composed outbox entries are written together. A claim that exists writes nothing.
+   */
+  applyKeyedSignal(input: KeyedSignalInput): Promise<KeyedSignalResult>;
+  getSignalClaim(id: string): Promise<SignalClaim | null>;
   listOpenCases(orgId: string): Promise<StoredCase[]>;
   listCasesByResident(residentId: string): Promise<StoredCase[]>;
   /** Atomically reads, transforms and writes a case together with its events. */

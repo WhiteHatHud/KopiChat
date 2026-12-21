@@ -269,7 +269,25 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
         ) +
         '</Redirect></Response>'
       : `<Response>${renderSay(deps, "I'm sorry, we're having a technical problem, so we can't talk right now. Goodbye.")}<Hangup/></Response>`;
-  const first = await within(left(), deps.store.getCall(ids.residentId, ids.callId));
+  // A timeout and a rejection both leave the state unknown and are answered the same way; the
+  // difference is only reported, so a permanent store failure is not mistaken for slowness.
+  const bounded = async <T>(step: string, ms: number, work: Promise<T>): Promise<T | typeof TIMED_OUT> => {
+    let failure: Error | undefined;
+    const out = await within(ms, work.catch((e: unknown) => {
+      failure = e instanceof Error ? e : new Error(String(e));
+      throw e;
+    }));
+    if (out === TIMED_OUT) {
+      try {
+        deps.onDiagnostic?.(failure ? { reason: 'store_error', step, error: failure.message } : { reason: 'timeout', step });
+      } catch {
+        // A reporting hook must never change the answer.
+      }
+    }
+    return out;
+  };
+
+  const first = await bounded('first_read', left(), deps.store.getCall(ids.residentId, ids.callId));
   if (first === TIMED_OUT) return uncertain();
   if (!first) return HANGUP;
   if (first.emergency) emergencySeen = true;
@@ -289,7 +307,7 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
       const remaining = budget - (mono() - t0);
       if (i > 0 && remaining < AFTER_STREAM_STEP_MS) break;
       await sleep(Math.min(AFTER_STREAM_STEP_MS, Math.max(1, remaining)));
-      const again = await within(Math.min(left(), Math.max(1, budget - (mono() - t0))), deps.store.getCall(ids.residentId, ids.callId));
+      const again = await bounded('wait_read', Math.min(left(), Math.max(1, budget - (mono() - t0))), deps.store.getCall(ids.residentId, ids.callId));
       if (again === TIMED_OUT || !again) break;
       call = again;
       if (call.emergency) return conference();
@@ -298,9 +316,9 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
     }
   }
 
-  const resident = await within(left(), deps.store.getResident(ids.residentId));
+  const resident = await bounded('resident', left(), deps.store.getResident(ids.residentId));
   if (resident === TIMED_OUT) return uncertain();
-  const down = await within(left(), deps.store.getGatewayBreaker());
+  const down = await bounded('breaker', left(), deps.store.getGatewayBreaker());
   if (down === TIMED_OUT) return uncertain();
   const residentOk = !!resident?.active && isCallConsentValid(resident.callConsent, call.consentRevision);
   const isDown = checkVoiceAvailability(down, deps.now(), deps.config.gateway) === 'down';
@@ -311,7 +329,8 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
   let streamToken = call.streamToken;
   const newId = deps.newToken();
   const seen = new Promise<'seen'>((resolve) => (notifySeen = () => resolve('seen')));
-  const written = await within(
+  const written = await bounded(
+    'decision',
     left(),
     Promise.race([seen, deps.store.updateCall(ids.residentId, ids.callId, (c) => {
       if (c.emergency) {
@@ -348,7 +367,8 @@ export async function handlePostStreamTwiml(deps: CallDeps, ids: CallIds, attemp
         d.retry &&
         latest.attempt !== undefined &&
         !!latest.localDate &&
-        (await within(
+        (await bounded(
+          'retry_enqueue',
           Math.max(1, left()),
           enqueueCheckInRetry(deps, {
             residentId: ids.residentId,

@@ -1,7 +1,8 @@
 import { createHealthyBreaker, initMonthlyBudget, type GatewayBreaker, type SpendLedger } from '@kopichat/core';
 import { FieldPath, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { buildMembershipKey, sortMembersByJoinDate, type AuditEntry, type Invitation, type Membership, type Organization } from './accounts.js';
-import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, OutboxStatus, Resident, StoredCase } from './model.js';
+import type { CallMediaCursor, CallRecord, CaseEvent, OutboxEntry, OutboxStatus, Resident, SignalClaim, StoredCase } from './model.js';
+import { changeFromClaim, planKeyedSignal, type KeyedSignalInput, type KeyedSignalResult } from './signalClaims.js';
 import { NotFoundError, type AccountStore, type CaseMutation, type ListCallsOptions, type Roster, type Store } from './types.js';
 
 const BATCH_LIMIT = 400;
@@ -164,14 +165,53 @@ export class FirestoreStore implements Store, AccountStore {
     await this.casesCol().doc(c.id).set(c);
   }
 
-  async createCaseIfAbsent(c: StoredCase): Promise<boolean> {
-    try {
-      await this.casesCol().doc(c.id).create(c);
-      return true;
-    } catch (err) {
-      if ((err as { code?: number }).code === ALREADY_EXISTS) return false;
-      throw err;
-    }
+  /**
+   * One transaction, every read before any write: the claim; if absent, the resident's open case of the
+   * rule (equality filters only, `open` before `in_progress`, so no composite index is needed); the
+   * composed entries' documents. A case closing meanwhile is a contention on a document read here, which
+   * retries the whole callback.
+   */
+  async applyKeyedSignal(i: KeyedSignalInput): Promise<KeyedSignalResult> {
+    const claimRef = this.db.collection('signalClaims').doc(i.claimId);
+    return this.db.runTransaction(async (tx) => {
+      const claimSnap = await tx.get(claimRef);
+      if (claimSnap.exists) {
+        const claim = claimSnap.data() as SignalClaim;
+        const refs = claim.outboxIds.map((id) => this.db.collection('outbox').doc(id));
+        const snaps = refs.length ? await tx.getAll(...refs) : [];
+        return {
+          caseId: claim.caseId,
+          change: changeFromClaim(claim, i.detection),
+          replayed: true,
+          outbox: snaps.filter((s) => s.exists).map((s) => s.data() as OutboxEntry),
+        };
+      }
+      const byStatus = async (status: 'open' | 'in_progress') =>
+        (await tx.get(this.casesCol().where('residentId', '==', i.residentId).where('rule', '==', i.detection.rule).where('status', '==', status).limit(1))).docs[0];
+      const found = (await byStatus('open')) ?? (await byStatus('in_progress'));
+      const open = found ? (found.data() as StoredCase) : null;
+      const plan = planKeyedSignal(open, i);
+      const caseRef = this.casesCol().doc(plan.next.id);
+      if (plan.isNew && (await tx.get(caseRef)).exists) throw new Error(`Case ${plan.next.id} already exists`);
+      const outboxRefs = plan.entries.map((e) => this.db.collection('outbox').doc(e.id));
+      const outboxSnaps = outboxRefs.length ? await tx.getAll(...outboxRefs) : [];
+      // Writes. `create` on an existing document aborts the transaction, so only the missing entries are created.
+      if (plan.isNew) tx.create(caseRef, plan.next);
+      else tx.set(caseRef, plan.next);
+      tx.create(claimRef, plan.claim);
+      const stored = plan.entries.map((e, n) => {
+        const snap = outboxSnaps[n]!;
+        if (snap.exists) return snap.data() as OutboxEntry;
+        tx.create(outboxRefs[n]!, e);
+        return e;
+      });
+      return { caseId: plan.next.id, change: plan.change, replayed: false, outbox: stored };
+    });
+  }
+
+  async getSignalClaim(id: string): Promise<SignalClaim | null> {
+    const snap = await this.db.collection('signalClaims').doc(id).get();
+    return snap.exists ? (snap.data() as SignalClaim) : null;
   }
 
   async listOpenCases(orgId: string): Promise<StoredCase[]> {

@@ -23,6 +23,7 @@ import {
   NotFoundError,
   persistCallbackRequest,
   persistImpactSignals,
+  silenceClaimFor,
   queueCompanionshipNotice,
   type CallRecord,
   type Store,
@@ -277,11 +278,20 @@ export async function processCallReview(deps: WorkerDeps, ref: CallRef, attempt 
     if (!renewed) return { outcome: 'done' };
     lease = nextLease;
     if (detections.length) {
-      const { outbox } = await persistImpactSignals(store, resident, detections, {
-        now,
-        newId: deps.newId,
-        appBaseUrl: config.appBaseUrl,
-      });
+      // The no-response escalation (the backstop for a case the gateway did not record) goes through the
+      // same claim the gateway uses, so both writers together make one case and one set of entries. It
+      // is recognised by the escalation marker, not by its text; every other signal, including a
+      // speech-based I1 from the same call, keeps its own path.
+      const ending = call.conversation;
+      const isSilenceEscalation = (d: Detection) => d.rule === 'I1' && d.noResponse !== undefined && !!ending?.noResponseEscalated;
+      const claimed = detections.filter(isSilenceEscalation);
+      const plain = detections.filter((d) => !isSilenceEscalation(d));
+      const options = { now, newId: deps.newId, appBaseUrl: config.appBaseUrl };
+      const outbox = plain.length ? (await persistImpactSignals(store, resident, plain, options)).outbox : [];
+      for (const d of claimed) {
+        const claim = silenceClaimFor({ callId: call.id, ...(ending?.attemptId ? { attemptId: ending.attemptId } : {}), ...(ending?.stream !== undefined ? { stream: ending.stream } : {}) });
+        outbox.push(...(await persistImpactSignals(store, resident, [d], { ...options, signalClaim: claim })).outbox);
+      }
       if (deps.notifications && outbox.length) {
         await enqueueAlertDispatches(
           deps.notifications,

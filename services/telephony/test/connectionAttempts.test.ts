@@ -584,3 +584,43 @@ describe('a refused first reservation on a staff call', () => {
     expect((await ctx.store.getResident('res-1'))!.callSlot).toBeUndefined();
   });
 });
+
+describe('diagnostics: a failed store call is told apart from a slow one', () => {
+  const never = () => new Promise<never>(() => {});
+  async function diagnosed(break_: (c: Awaited<ReturnType<typeof setup>>) => void) {
+    const ctx = await setup({ ...admitted(1), conversation: ended('att-1', 'stream_dropped') });
+    ctx.deps.afterStreamDeadlineMs = 40;
+    const seen: { reason: string; step: string; error?: string }[] = [];
+    ctx.deps.onDiagnostic = (d) => void seen.push(d);
+    break_(ctx);
+    const xml = await handlePostStreamTwiml(ctx.deps, IDS, 'att-1');
+    return { seen, xml };
+  }
+  const boom = () => Promise.reject(new Error('permission denied'));
+
+  it.each([
+    ['first_read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getCall = boom)],
+    ['resident', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getResident = boom)],
+    ['breaker', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getGatewayBreaker = boom)],
+    ['decision', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.updateCall = boom)],
+  ])('reports a rejected %s as store_error with the message, and defers as for a timeout', async (step, brk) => {
+    const { seen, xml } = await diagnosed(brk);
+    expect(seen).toEqual([{ reason: 'store_error', step, error: 'permission denied' }]);
+    expect(xml).toContain('<Redirect');
+  });
+
+  it.each([
+    ['first_read', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getCall = never)],
+    ['resident', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.getResident = never)],
+    ['decision', (c: Awaited<ReturnType<typeof setup>>) => void (c.store.updateCall = never)],
+  ])('reports a stalled %s as a timeout, with no error text', async (step, brk) => {
+    const { seen, xml } = await diagnosed(brk);
+    expect(seen).toEqual([{ reason: 'timeout', step }]);
+    expect(xml).toContain('<Redirect');
+  });
+
+  it('reports nothing for a normal answer', async () => {
+    const { seen } = await diagnosed(() => {});
+    expect(seen).toEqual([]);
+  });
+});

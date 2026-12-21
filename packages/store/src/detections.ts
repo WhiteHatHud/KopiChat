@@ -9,6 +9,7 @@ import {
   type Detection,
 } from '@kopichat/core';
 import type { OutboxEntry, Resident } from './model.js';
+import { buildSignalClaimId, type SignalClaimParts } from './signalClaims.js';
 import type { Store } from './types.js';
 
 export interface RecordDetectionsOptions {
@@ -19,71 +20,57 @@ export interface RecordDetectionsOptions {
   /** Channels handled elsewhere (e.g. live emergency bridge already dialling staff & NOK). */
   skipChannels?: ContactChannel[];
   /**
-   * Identifies the source of these signals (for example one call attempt). With it, creating the case is
-   * create-if-absent and a signal already applied under the same key is not merged again.
+   * With it (and exactly one detection) the signal is applied once per claim, atomically with its case
+   * and alert entries (ADR 0008, round 8); a repeat returns the stored case and its entries.
    */
-  signalKey?: string;
+  signalClaim?: SignalClaimParts;
 }
 
 export interface RecordDetectionsResult {
   changes: CaseChange[];
+  /** Unkeyed: the entries created now. Keyed: the claim's entries that are still pending, to be enqueued. */
   outbox: OutboxEntry[];
+  /** True when a keyed signal had already been applied. */
+  replayed: boolean;
 }
 
 export function hashOutboxKey(idempotencyKey: string): string {
   return createHash('sha256').update(idempotencyKey).digest('hex');
 }
 
-/**
- * Applies one signal under a key (see `RecordDetectionsOptions.signalKey`). The key is looked for in
- * every case of the resident, closed ones too, so a replay after the case was closed applies nothing.
- * The change returned always names a case that exists: if the case chosen is closed before the
- * transaction reads it, the signal goes to a new case that carries the key, and the closed one is
- * left alone.
- */
-async function persistKeyed(store: Store, resident: Resident, d: Detection, opts: RecordDetectionsOptions, key: string): Promise<CaseChange> {
-  for (let round = 0; round < 5; round++) {
-    const all = await store.listCasesByResident(resident.id);
-    const done = all.find((c) => c.signalKeys?.includes(key));
-    if (done) {
-      // A replay: nothing is written. If this key made the case, say so again so its alerts are composed again.
-      const { changes: [replay] } = mergeSignalsIntoCases([], [d], () => done.id);
-      if (done.signalKeys![0] === key) return replay!;
-      const { changes: [merged] } = mergeSignalsIntoCases([done], [d], opts.newId);
-      return merged!;
-    }
-    const open = all.find((c) => c.rule === d.rule && c.status !== 'closed');
-    if (!open) {
-      const { cases, changes: [change] } = mergeSignalsIntoCases([], [d], opts.newId);
-      if (await store.createCaseIfAbsent({ ...cases[0]!, orgId: resident.orgId, signalKeys: [key] })) return change!;
-      continue; // the id or the case was taken meanwhile: look again
-    }
-    let change: CaseChange | undefined;
-    let created: Case | undefined;
-    await store.mutateCase(open.id, (current) => {
-      change = undefined;
-      created = undefined;
-      if ((current.signalKeys ?? []).includes(key)) {
-        change = mergeSignalsIntoCases([current], [d], opts.newId).changes[0];
-        return { case: current, events: [] };
-      }
-      const r = mergeSignalsIntoCases([current], [d], opts.newId);
-      change = r.changes[0];
-      created = r.cases.find((c) => c.id !== current.id);
-      if (created) return { case: current, events: [] }; // closed under us: it receives nothing
-      const merged = r.cases[0]!;
-      const next = { ...current, ...merged, signalKeys: [...(current.signalKeys ?? []), key] };
-      if (!merged.staffUrgency) delete next.staffUrgency;
-      return { case: next, events: [] };
-    });
-    if (!created) return change!;
-    if (await store.createCaseIfAbsent({ ...created, orgId: resident.orgId, signalKeys: [key] })) return change!;
-  }
-  throw new Error('Could not apply the signal: the cases kept changing');
+function composeOutbox(change: CaseChange, resident: Resident, opts: RecordDetectionsOptions): OutboxEntry[] {
+  const skip = new Set(opts.skipChannels ?? []);
+  const createdAt = opts.now.toISOString();
+  return composeCaseAlerts(change, {
+    residentName: resident.name,
+    staff: resident.staff,
+    ...(resident.family ? { family: resident.family } : {}),
+    staffPhone: resident.staff.phone,
+    caseUrl: `${opts.appBaseUrl}/staff/cases/${change.caseId}`,
+    dashboardUrl: `${opts.appBaseUrl}/family`,
+  })
+    .filter((m) => !skip.has(m.channel))
+    .map((m) => ({
+      ...m,
+      ...(m.recipient === 'family'
+        ? {
+            familySharingRevision: resident.consent?.lastWithdrawal?.revision ?? 0,
+            familyAlertLocale: 'en' as const,
+            ...(!resident.consent?.shareMood ? buildMinimalNokEmergencyAlert(resident.name, m.channel) : {}),
+          }
+        : {}),
+      id: hashOutboxKey(m.idempotencyKey),
+      residentId: resident.id,
+      orgId: resident.orgId,
+      status: 'pending' as const,
+      attempts: 0,
+      createdAt,
+    }));
 }
 
 /**
  * Persists impact signals (I1–I5) into the senior's open cases and enqueues resulting outbox alerts.
+ * With `opts.signalClaim` the one signal is applied atomically and once (see `Store.applyKeyedSignal`).
  */
 export async function persistImpactSignals(
   store: Store,
@@ -91,12 +78,25 @@ export async function persistImpactSignals(
   detections: Detection[],
   opts: RecordDetectionsOptions,
 ): Promise<RecordDetectionsResult> {
+  if (opts.signalClaim) {
+    if (detections.length !== 1) throw new Error('A signal claim covers exactly one detection');
+    const claim = opts.signalClaim;
+    const claimId = buildSignalClaimId({ orgId: resident.orgId, residentId: resident.id, ...claim });
+    const r = await store.applyKeyedSignal({
+      ...claim,
+      claimId,
+      orgId: resident.orgId,
+      residentId: resident.id,
+      detection: detections[0]!,
+      newCaseId: `${claim.source}-${claimId}`,
+      compose: (change) => composeOutbox(change, resident, opts),
+      now: opts.now.toISOString(),
+    });
+    return { changes: [r.change], outbox: r.outbox.filter((e) => e.status === 'pending'), replayed: r.replayed };
+  }
+
   const changes: CaseChange[] = [];
   for (const d of detections) {
-    if (opts.signalKey) {
-      changes.push(await persistKeyed(store, resident, d, opts, opts.signalKey));
-      continue;
-    }
     const open = (await store.listCasesByResident(resident.id)).find((c) => c.rule === d.rule && c.status !== 'closed');
     if (!open) {
       const { cases, changes: [change] } = mergeSignalsIntoCases([], [d], opts.newId);
@@ -119,35 +119,6 @@ export async function persistImpactSignals(
     changes.push(change!);
   }
 
-  const skip = new Set(opts.skipChannels ?? []);
-  const createdAt = opts.now.toISOString();
-  const entries: OutboxEntry[] = changes.flatMap((change) =>
-    composeCaseAlerts(change, {
-      residentName: resident.name,
-      staff: resident.staff,
-      ...(resident.family ? { family: resident.family } : {}),
-      staffPhone: resident.staff.phone,
-      caseUrl: `${opts.appBaseUrl}/staff/cases/${change.caseId}`,
-      dashboardUrl: `${opts.appBaseUrl}/family`,
-    })
-      .filter((m) => !skip.has(m.channel))
-      .map((m) => ({
-        ...m,
-        ...(m.recipient === 'family'
-          ? {
-              familySharingRevision: resident.consent?.lastWithdrawal?.revision ?? 0,
-              familyAlertLocale: 'en' as const,
-              ...(!resident.consent?.shareMood ? buildMinimalNokEmergencyAlert(resident.name, m.channel) : {}),
-            }
-          : {}),
-        id: hashOutboxKey(m.idempotencyKey),
-        residentId: resident.id,
-        orgId: resident.orgId,
-        status: 'pending' as const,
-        attempts: 0,
-        createdAt,
-      })),
-  );
-  const outbox = await store.enqueueOutbox(entries);
-  return { changes, outbox };
+  const outbox = await store.enqueueOutbox(changes.flatMap((change) => composeOutbox(change, resident, opts)));
+  return { changes, outbox, replayed: false };
 }

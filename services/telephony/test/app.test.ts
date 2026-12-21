@@ -353,6 +353,17 @@ describe('after-stream when the store misbehaves', () => {
     expect(redirect(res.body)).toContain('attempt=att-1');
   });
 
+  it('reports a rejected read to the diagnostics hook as a store error', async () => {
+    const ctx = await fresh();
+    const seen: unknown[] = [];
+    const app = createTelephonyServer({ ...ctx.deps, onDiagnostic: (d) => void seen.push(d), verifier: new FakeVerifier(), twilioAuthToken: AUTH_TOKEN });
+    ctx.store.getCall = async () => {
+      throw new Error('permission denied');
+    };
+    expect((await post(app)).statusCode).toBe(200);
+    expect(seen).toEqual([{ reason: 'store_error', step: 'first_read', error: 'permission denied' }]);
+  });
+
   it('defers when the resident read rejects, and when the transaction rejects', async () => {
     const a = await fresh();
     a.store.getResident = async () => {
