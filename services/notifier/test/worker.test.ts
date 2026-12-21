@@ -1,6 +1,7 @@
 import { applyDeliveryStatusUpdate } from '@kopichat/store';
 import { describe, expect, it, vi } from 'vitest';
 import { DeliveryError } from '../src/channels.js';
+import { SendGridEmail, TwilioSms } from '../src/channels.js';
 import { dispatchOutboxEntry, extractOutboxTaskId, requeueStaleOutboxEntries } from '../src/worker.js';
 import { entry, FakeSender, NOW, permanent, retryable, setup } from './fixtures.js';
 
@@ -52,6 +53,23 @@ describe('dispatchOutboxEntry', () => {
     ]);
   });
 
+  it('runs a mocked outbox-to-SMS-and-email provider path', async () => {
+    const emailEntry = entry({ channel: 'email', address: 'weiming@example.sg', urgency: 'watch', recipient: 'staff' });
+    const smsEntry = entry({ urgency: 'watch', recipient: 'staff' });
+    const fetchFn = vi.fn(async () => new Response('{}', { status: 202, headers: { 'x-message-id': 'mock-email' } }));
+    const smsFetch = vi.fn(async () => new Response('{"sid":"mock-sms"}', { status: 201 }));
+    const { store, deps } = await setup({ entries: [smsEntry, emailEntry], senders: {
+      sms: new TwilioSms({ accountSid: 'AC-test', apiKeySid: 'SK-test', apiKeySecret: 'secret', apiBaseUrl: 'https://twilio.test', from: '+6591230007', allowedPrefixes: ['+65'] }, smsFetch),
+      email: new SendGridEmail({ apiKey: 'test-key', from: 'alerts@example.sg', fromName: 'KopiChat', apiBaseUrl: 'https://sendgrid.test' }, fetchFn),
+    } });
+    expect((await dispatchOutboxEntry(deps, smsEntry.id)).outcome).toBe('sent');
+    expect((await dispatchOutboxEntry(deps, emailEntry.id)).outcome).toBe('sent');
+    expect(smsFetch).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect((await store.getOutbox(smsEntry.id))!.providerId).toBe('mock-sms');
+    expect((await store.getOutbox(emailEntry.id))!.providerId).toBe('mock-email');
+  });
+
   it('never sends a finished entry again', async () => {
     const { store, sms, deps } = await setup();
     await dispatchOutboxEntry(deps, e.id);
@@ -82,6 +100,17 @@ describe('dispatchOutboxEntry', () => {
     expect((await store.getCase('case-1'))!.notifications).toEqual([
       { recipient: 'family', channel: 'sms', address: '+6591230002', sentAt: NOW.toISOString(), delivery: report },
     ]);
+  });
+
+  it('ignores a mismatched provider id and an out-of-order delivery callback', async () => {
+    const { store, deps } = await setup();
+    await dispatchOutboxEntry(deps, e.id);
+    const delivered = { status: 'delivered' as const, at: NOW.toISOString() };
+    const failed = { status: 'queued' as const, at: new Date(NOW.getTime() + 1000).toISOString() };
+    expect(await applyDeliveryStatusUpdate(store, e.id, 'P1', delivered)).toBe('updated');
+    expect(await applyDeliveryStatusUpdate(store, e.id, 'wrong-provider', delivered)).toBe('mismatch');
+    expect(await applyDeliveryStatusUpdate(store, e.id, 'P1', failed)).toBe('stale');
+    expect((await store.getOutbox(e.id))!.delivery).toEqual(delivered);
   });
 
   it('still marks the entry sent when its case is gone', async () => {

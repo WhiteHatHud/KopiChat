@@ -139,6 +139,16 @@ describe('SendGridEmail', () => {
     expect(await email(fetchReturning(202, {})).send(mail)).toEqual({});
   });
 
+  it('keeps CR/LF in the subject as JSON text and sends body as literal plain text', async () => {
+    const f = fetchReturning(202, {});
+    const e = { ...mail, subject: 'hello\r\nBcc: victim@example.sg', body: '<literal>\nhttps://example.test' };
+    await email(f).send(e);
+    const parsed = JSON.parse(f.mock.calls[0]![1]!.body as string);
+    expect(parsed.subject).toBe(e.subject);
+    expect(parsed.content).toEqual([{ type: 'text/plain', value: e.body }]);
+    expect(f.mock.calls[0]![1]!.body).not.toContain('"Bcc":');
+  });
+
   it('classifies errors', async () => {
     expect(await rejection(email(fetchReturning(400, { errors: [{ message: 'bad address' }] })).send(mail))).toMatchObject({
       retryable: false,
