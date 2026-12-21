@@ -54,8 +54,8 @@ Read, do not run: `test-phases/README.md`, the three scripts, and `services/tele
 | Script | What it does | Touches | Covers | Does not cover |
 | --- | --- | --- | --- | --- |
 | `test-phases/phase1-ring-test.mjs` | Dials `TEST_CALL_TO` from `TWILIO_VOICE_FROM` with the real `TwilioVoiceClient` and `renderCheckInTwiml`; `--dry-run` only validates config and prints TwiML (`test-phases/README.md:27-55`) | Twilio REST, a real phone | Credentials, geo permissions, ring, TwiML rendering | Callbacks, streams, Gemini, Firestore |
-| `test-phases/phase2-webhook-test.mjs` | Local server on 127.0.0.1:8787 serving `POST /twiml` and a signed `/twilio/status`; the call is placed through a public `cloudflared` Quick Tunnel (`README.md:59-88`) | Twilio REST, a real phone, **a public tunnel** | `verifyTwilioWebhook` against real Twilio signatures, status callback delivery | The real telephony routes, store, attempts |
-| `test-phases/phase3-voice-test.mjs` | Runs the real `createGatewayServer` and `VoiceCallSession` with `MemoryStore` and a Gemini key, over a Quick Tunnel; saves WAV and transcript locally (`README.md:92-116`) | Twilio REST, a real phone, **a public tunnel**, Gemini | The Twilio-to-Gemini audio bridge, barge-in, silence prompts, the stream token check | After-stream (stubbed), reconnect, attempts, emergency legs, Firestore, signature on the stream upgrade |
+| `test-phases/phase2-webhook-test.mjs` | Local server on 127.0.0.1:8787 serving `POST /twiml` and a signed `/twilio/status`; the call is placed through a public `cloudflared` Quick Tunnel (`test-phases/README.md:59-88`) | Twilio REST, a real phone, **a public tunnel** | `verifyTwilioWebhook` against real Twilio signatures, status callback delivery | The real telephony routes, store, attempts |
+| `test-phases/phase3-voice-test.mjs` | Runs the real `createGatewayServer` and `VoiceCallSession` with `MemoryStore` and a Gemini key, over a Quick Tunnel; saves WAV and transcript locally (`test-phases/README.md:92-116`) | Twilio REST, a real phone, **a public tunnel**, Gemini | The Twilio-to-Gemini audio bridge, barge-in, silence prompts, the stream token check | After-stream (stubbed), reconnect, attempts, emergency legs, Firestore, signature on the stream upgrade |
 
 All three: **REQUIRES SEPARATE OWNER APPROVAL** each, because each places a real call (AGENTS.md). Phases 2 and 3 also open a public tunnel, which is a second approval item (section 5.4).
 
@@ -94,7 +94,7 @@ Needed for everything the phase scripts do not cover (section 0, item 2). This s
   - the gateway is `--allow-unauthenticated` (`deploy-voice-gateway.sh:106`);
   - the notifier is private, `--no-allow-unauthenticated` (`deploy-notifier.sh:84`).
   Section 5.4 lists what must hold before the gateway is public.
-- **Configuration to review before deploying:** `FORCE_LIVE_DROP` unset; spend variables from G6; `SMS_ALLOWED_PREFIXES` default `+65` (`services/notifier/src/config.ts:77`); `VOICE_STREAM_URL` (telephony, a `wss:` URL, `services/telephony/src/config.ts:83-95`) and `PUBLIC_BASE_URL` pointing at the non-production services.
+- **Configuration to review before deploying:** `FORCE_LIVE_DROP` unset in the deploying shell (`deploy-voice-gateway.sh:85-88`); spend variables from G6; `SMS_ALLOWED_PREFIXES` default `+65` (`services/notifier/src/config.ts:77`); `VOICE_STREAM_URL` (telephony, a `wss:` URL, `services/telephony/src/config.ts:83-95`) and `PUBLIC_BASE_URL` pointing at the non-production services.
 - **Smoke test, no call:** `GET /health` on each service (`telephony/src/app.ts:116`, `notifier/src/app.ts:30`, `voice-gateway/src/app.ts:17`), and an unauthenticated `POST /tasks/dispatch` to telephony, which must return 403 (OIDC, `telephony/src/app.ts:118`). No provider is called.
 
 ### B5. Check-in call through the real services (attempt lifecycle, after-stream)
@@ -133,7 +133,7 @@ What it proves: ADR 0006 section 4 (leg outcomes) and the difference between `an
   2. A leg answered, and the person does **not** press 1 (let it go to the greeting, or hang up): `answeredAt` set, `acknowledgedAt` absent. This is the difference the ADR draws between answered and acknowledged.
   3. A leg not answered: `no_answer` (let it ring out, up to `ALERT_RING_TIMEOUT_SEC` = 45, `bridge.ts:18`).
   4. A leg busy, if the owner can arrange it: `busy`.
-  5. A contact that is **not** in the allowlist (add one synthetic, unregistered number to the resident): recorded with the refusal text `SANDBOX_LEG_REFUSED` and never dialled (`bridge.ts:439`). Verify in the Twilio Console that no call to it exists. This is the safest and most informative case, and is run first.
+  5. A contact that is **not** in the allowlist (add one contact whose number the owner has confirmed is unassigned or reserved and so cannot reach a person, in case the gate is broken; the API rejects such a number, so it is written straight to the non-production Firestore, **REQUIRES SEPARATE OWNER APPROVAL**): recorded with the refusal text `SANDBOX_LEG_REFUSED` and never dialled (`bridge.ts:439`). Verify in the Twilio Console that no call to it exists. This is the most informative case and runs first, but only with a destination that cannot reach a person (above).
 - **Expected:** outcomes move only forward (`accepted` → `ringing` → `answered` → final), a late callback changes nothing (ADR 0006:85), and nothing in the bridge waits on a callback (ADR 0006:87).
 - **Evidence:** per leg: `recipient` type (`family` or `staff`), `outcome`, the four timestamps present or absent, `acknowledgedAt` present or absent. No number, no name.
 - **Stop:** any leg dialled to a non-registered number (abort the transfer task queue, pause the telephony service); a leg ringing more than twice (the known weak spot, ADR 0006:93).
@@ -159,7 +159,7 @@ Order: negative gates first, because they place no real message.
 
 | Step | What | Provider cost | Expected | Evidence |
 | --- | --- | --- | --- | --- |
-| C1 | An alert for an address **not** in the demo allowlist | none | Entry becomes `skipped` / `destination_not_allowed` permanently (`worker.ts:106`; ADR 0005 table); Twilio Console shows no new message | status and code; Console message count unchanged |
+| C1 | An alert for an address **not** in the demo allowlist | none | Entry becomes `skipped` / `destination_not_allowed` permanently (`worker.ts:106`; ADR 0005 table); Twilio Console shows no new message. **Use destinations that cannot reach a person**, in case the gate is broken: a phone number the owner has confirmed is unassigned or reserved (the owner checks; no range is asserted here) and an email address under a non-routable domain. The bad address cannot be entered through the API, which rejects it (`verifySandboxNumbers()`, ADR 0005), so it is written directly to the non-production Firestore, and that write is **REQUIRES SEPARATE OWNER APPROVAL** | status and code; Console message count unchanged |
 | C2 | SMS to an allowlisted number whose prefix is **not** in `SMS_ALLOWED_PREFIXES` (set the variable to `+65` only and try a registered non-`+65` test number, if one exists) | none | `DeliveryError` `destination_not_allowed`, not retryable (`channels.ts:65-68`) | status and code |
 | C3 | **One** SMS to a registered test phone | 1 SMS | Entry `sent`, a `providerId`, then a delivery status callback to telephony updates it (`telephony/src/app.ts:206`, **assumed** to be the route Twilio calls) | entry id, status, delivery status word; no body, no number |
 | C4 | **One** voice alert to a registered test phone | 1 short call | The phone rings and speaks the alert twice (`buildVoiceAlertTwiml`, `channels.ts:80-92`; `Timeout` 45 and `TimeLimit` 120 at `:106-107`); entry `sent`; the completed-call callback records the final outcome | entry id, status, call outcome word |
@@ -265,7 +265,7 @@ The check is **additive**: the token, call id, status, stream cap and consent ch
 - **A public deploy is allowed only when all of these hold** (record each in the run log):
   1. Owner approval for that deploy, naming the project and the service.
   2. A non-production project with synthetic data and a demo organisation (G2, G3); no real resident, number or address anywhere in it.
-  3. `FORCE_LIVE_DROP` unset (`deploy-voice-gateway.sh` passes only the variables it names; check the set before deploy, **assumed**).
+  3. `FORCE_LIVE_DROP` unset in the shell that runs the deploy. **Verified:** the script forwards it to the service only when it is set in that shell (`infra/deploy-voice-gateway.sh:85-88`, used at `:108`) and prints a warning. Also check the service's environment afterwards (**assumed** to be done with `gcloud run services describe`; not run here).
   4. Local negative tests still pass at the deployed commit: wrong token, no token, wrong `callSid`, a finished call, the stream cap (`services/voice-gateway/test/session.test.ts:58-95`, `app.test.ts:80`).
   5. Report-only signature logging is on (5.2) so that attempts against the public endpoint are visible.
   6. Limits reviewed: `--max-instances`, `--concurrency`, `--timeout`, `maxPayload`, the 10 s start timeout (5.1), and the monthly cap (G6). Consider a lower `--max-instances` for verification (the owner's choice).
@@ -324,7 +324,7 @@ Open unless ticked by the owner with evidence.
 2. The deploy scripts target `PROJECT_ID` from the environment and not a fixed production id; only `deploy-voice-gateway.sh:95-107`, `deploy-telephony.sh:92-96` and `deploy-notifier.sh:81-92` were read, and only in part.
 3. Replacing the gateway revision mid-call yields `stream_dropped` on the active call.
 4. The emergency test phrase from `test-phases/README.md:115` triggers `report_emergency` in the deployed gateway.
-5. `/twilio/delivery-status` (`DELIVERY_STATUS_PATH`) is the route Twilio calls for notifier messages.
+5. That Twilio calls the delivery-status route for notifier messages. The path string itself is verified: `DELIVERY_STATUS_PATH = '/twilio/delivery-status'` (`packages/cloud/src/notify.ts:4`).
 6. A staff action or the analyzer path can create an outbox entry to a test destination; otherwise a small script is needed.
 7. `gcloud auth print-identity-token` (or impersonation) is how an operator calls the OIDC routes.
 8. SendGrid returns 403 for a valid key that lacks the Mail Send scope.
