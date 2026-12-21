@@ -288,6 +288,17 @@ export type ConversationEnd =
   | 'stopped_responding'
   | 'stream_dropped';
 
+/**
+ * What Twilio last reported about an alert call to family or staff, as far as it has reported it.
+ * Only ever moves forward: `accepted` (Twilio returned a call id), `ringing`, `answered`, then one
+ * final state. `completed` is a call that was answered and has ended. The rest never connected.
+ * The outcomes are recorded for staff to see; nothing in the emergency transfer waits on them, and
+ * a callback that never arrives leaves the leg where it was (best effort, ADR 0006).
+ */
+export type EmergencyLegOutcome = 'accepted' | 'ringing' | 'answered' | 'completed' | 'no_answer' | 'busy' | 'failed' | 'canceled';
+
+export const TERMINAL_LEG_OUTCOMES: ReadonlySet<EmergencyLegOutcome> = new Set(['completed', 'no_answer', 'busy', 'failed', 'canceled']);
+
 export interface EmergencyLeg {
   recipient: 'staff' | 'family';
   to: string;
@@ -295,6 +306,25 @@ export interface EmergencyLeg {
   error?: string;
   /** The error may clear up, so a retried transfer rings this leg again; otherwise it never does. */
   retryable?: boolean;
+  /**
+   * A transfer took this leg to dial it at this time. A second delivery of the same task leaves a
+   * recent claim alone, and takes over one old enough that its owner is likely to have gone.
+   */
+  claimedAt?: string;
+  /** The latest outcome Twilio reported for the alert call (see `EmergencyLegOutcome`). */
+  outcome?: EmergencyLegOutcome;
+  /** When `outcome` last changed. */
+  outcomeAt?: string;
+  acceptedAt?: string;
+  ringingAt?: string;
+  /** Twilio reported the call connected. This says a phone was picked up, not that a person acted. */
+  answeredAt?: string;
+  /** The final state was reported at this time. */
+  endedAt?: string;
+  /** Twilio's error code, when it gave one with a `failed` outcome. */
+  errorCode?: string;
+  /** The person on the alert call pressed 1. Kept apart from `answeredAt`, which a voicemail also sets. */
+  acknowledgedAt?: string;
 }
 
 export interface EmergencyState {

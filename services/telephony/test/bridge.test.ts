@@ -206,16 +206,54 @@ describe('initiateEmergencyBridge', () => {
     expect(telephony.calls.map((c) => c.to)).toEqual(['+6591230002', '+6561230000']);
     const alert = telephony.calls[0]!;
     expect(alert).toMatchObject({ from: '+6531580000', ringTimeoutSec: 45 });
-    expect(alert.statusCallbackUrl).toBeUndefined();
+    expect(alert.statusCallbackUrl).toBe(`${BASE_URL}/twilio/leg-status?residentId=res-1&callId=2026-10-02-0&leg=family`);
+    expect(telephony.calls[1]!.statusCallbackUrl).toBe(`${BASE_URL}/twilio/leg-status?residentId=res-1&callId=2026-10-02-0&leg=staff`);
     expect(alert.twiml).toContain(`action="${BASE_URL}/twilio/alert-response?residentId=res-1&amp;callId=2026-10-02-0"`);
     expect(alert.twiml).toContain('KopiChat');
     expect(alert.twiml).toContain('Press 1 to be connected to Tan Mei Ling now.');
     expect(alert.twiml).not.toContain('Auntie Mei');
     expect(alert.twiml).not.toContain('chest');
     expect((await store.getCall('res-1', IDS.callId))!.emergency!.legs).toEqual([
-      { recipient: 'family', to: '+6591230002', providerCallId: expect.stringMatching(/^CA/) },
-      { recipient: 'staff', to: '+6561230000', providerCallId: expect.stringMatching(/^CA/) },
+      { recipient: 'family', to: '+6591230002', providerCallId: expect.stringMatching(/^CA/), outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
+      { recipient: 'staff', to: '+6561230000', providerCallId: expect.stringMatching(/^CA/), outcome: 'accepted', acceptedAt: NOW.toISOString(), outcomeAt: NOW.toISOString() },
     ]);
+  });
+
+  // A7: the same task delivered twice at once (Cloud Tasks is at-least-once) must not ring a leg twice.
+  it('dials each leg once when the transfer runs twice at the same time', async () => {
+    const { deps, store, telephony } = await setup({ emergency: EMERGENCY });
+    telephony.next = async (req) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { providerCallId: `CA-${req.to}` };
+    };
+    const [a, b] = await Promise.all([initiateEmergencyBridge(deps, IDS), initiateEmergencyBridge(deps, IDS)]);
+    expect(telephony.calls.map((c) => c.to).sort()).toEqual(['+6561230000', '+6591230002']);
+    expect([a.outcome, b.outcome].filter((o) => o === 'placed')).toHaveLength(1);
+    // The delivery that found the legs being dialled by the other asks to be retried rather than claiming success.
+    expect([a.outcome, b.outcome].filter((o) => o === 'retry_later')).toHaveLength(1);
+    const legs = (await store.getCall('res-1', IDS.callId))!.emergency!.legs!;
+    expect(legs).toHaveLength(2);
+    expect(legs.every((l) => l.providerCallId)).toBe(true);
+  });
+
+  it('dials a leg again once an earlier claim is old enough to have been lost', async () => {
+    const { deps, store, telephony, clock } = await setup({
+      emergency: { ...EMERGENCY, legs: [{ recipient: 'family', to: '+6591230002', claimedAt: new Date(NOW.getTime() - 10 * 60_000).toISOString() }] },
+    });
+    void clock;
+    const r = await initiateEmergencyBridge(deps, IDS);
+    expect(r.outcome).toBe('placed');
+    expect(telephony.calls.map((c) => c.to)).toContain('+6591230002');
+    expect((await store.getCall('res-1', IDS.callId))!.emergency!.legs!.find((l) => l.to === '+6591230002')!.claimedAt).toBeUndefined();
+  });
+
+  it('does not dial a leg whose claim is recent and held by another delivery', async () => {
+    const { deps, telephony } = await setup({
+      emergency: { ...EMERGENCY, legs: [{ recipient: 'family', to: '+6591230002', claimedAt: NOW.toISOString() }] },
+    });
+    const r = await initiateEmergencyBridge(deps, IDS);
+    expect(telephony.calls.map((c) => c.to)).toEqual(['+6561230000']);
+    expect(r.outcome).toBe('retry_later');
   });
 
   it('retries only the legs that failed temporarily', async () => {
@@ -265,6 +303,18 @@ describe('handleEmergencyKeypress', () => {
     const { deps } = await setup({ emergency: EMERGENCY, status: 'completed' });
     expect(await handleEmergencyKeypress(deps, IDS, '1')).toContain('Tan Mei Ling&apos;s call has already ended');
     expect(await handleEmergencyKeypress(deps, { residentId: 'x', callId: 'y' }, '1')).toContain('the resident&apos;s call has already ended');
+  });
+
+  // A6: a status callback that is late or lost leaves the call `scheduled` while the senior is in the stream.
+  it('still connects when the call status has not caught up and the call has not ended', async () => {
+    const { deps } = await setup({ emergency: EMERGENCY, status: 'scheduled', providerCallId: 'CA1', endedAt: undefined });
+    const xml = await handleEmergencyKeypress(deps, IDS, '1');
+    expect(xml).toContain('Connecting you to Tan Mei Ling now.');
+  });
+
+  it.each(['completed', 'failed', 'no_answer'] as const)('says the call has ended for a %s call', async (status) => {
+    const { deps } = await setup({ emergency: EMERGENCY, status });
+    expect(await handleEmergencyKeypress(deps, IDS, '1')).toContain('has already ended');
   });
 
   it('says goodbye with 995 guidance for other keys', async () => {

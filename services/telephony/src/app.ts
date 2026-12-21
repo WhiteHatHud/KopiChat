@@ -7,6 +7,8 @@ import {
   handleEmergencyKeypress,
   handlePostStreamTwiml,
   initiateEmergencyBridge,
+  LEG_STATUS_PATH,
+  recordLegStatus,
   renderEmergencyHoldTwiml,
   type CallIds,
 } from './bridge.js';
@@ -126,6 +128,19 @@ export function createTelephonyServer(deps: TelephonyAppDeps): FastifyInstance {
     return reply.status(204).send();
   });
 
+  /** Progress of the alert calls to family and staff in an emergency. Record-only. */
+  app.post(LEG_STATUS_PATH, async (req, reply) => {
+    const params = twilioParams(req, reply);
+    if (!params) return reply;
+    const ids = parseIds(req.query);
+    if (!ids) return reply.status(400).send({ error: 'residentId and callId are required' });
+    const leg = (req.query as { leg?: string }).leg;
+    const result = await recordLegStatus(deps, ids, leg, params);
+    // No phone numbers here: Twilio's callback carries them, and these lines are read widely.
+    req.log.info({ ...ids, leg, twilioStatus: params.CallStatus, errorCode: params.ErrorCode, result }, 'emergency leg status');
+    return reply.status(204).send();
+  });
+
   /** Delivery reports for notifier SMS and voice alerts (the notifier itself is private). */
   app.post(DELIVERY_STATUS_PATH, async (req, reply) => {
     const params = twilioParams(req, reply);
@@ -158,7 +173,7 @@ export function createTelephonyServer(deps: TelephonyAppDeps): FastifyInstance {
     const ids = parseIds(req.query);
     if (!ids) return twiml(reply, '<Response><Hangup/></Response>');
     req.log.warn({ ...ids, digits: params.Digits }, 'emergency alert answered');
-    return twiml(reply, await handleEmergencyKeypress(deps, ids, params.Digits));
+    return twiml(reply, await handleEmergencyKeypress(deps, ids, params.Digits, params.CallSid));
   });
 
   app.post('/twilio/hold', async (req, reply) => {
