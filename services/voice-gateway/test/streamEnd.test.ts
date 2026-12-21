@@ -201,11 +201,11 @@ describe('A4: why a stream ended (ADR 0006)', () => {
     const real = ctx.store.updateCall.bind(ctx.store);
     let gated = false;
     ctx.store.updateCall = async (r, c, fn) => {
-      if (!gated) {
-        gated = true;
-        await new Promise<void>((res) => (release = res));
-      }
-      return real(r, c, fn);
+      if (gated) return real(r, c, fn);
+      gated = true;
+      const out = await real(r, c, fn);
+      await new Promise<void>((res) => (release = res));
+      return out;
     };
     const starting = ctx.session.onMessage(startMessage());
     await vi.waitFor(() => expect(release).toBeTypeOf('function'));
@@ -214,6 +214,106 @@ describe('A4: why a stream ended (ADR 0006)', () => {
     await Promise.all([starting, closing]);
     await vi.waitFor(async () => expect((await calls(ctx)).conversation?.endedBy).toBe('stream_dropped'));
     expect(ctx.live.sessions).toEqual([]);
+  });
+
+  describe('an ending that arrives while the start is being admitted', () => {
+    /** Holds the first read of the resident, which is part of the start's initial reads. */
+    const holdInitialReads = (ctx: Awaited<ReturnType<typeof setup>>) => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const getResident = ctx.store.getResident.bind(ctx.store);
+      ctx.store.getResident = async (id) => {
+        await gate;
+        return getResident(id);
+      };
+      return () => release();
+    };
+    /** Holds the slot write only. */
+    const holdSlotWrite = (ctx: Awaited<ReturnType<typeof setup>>) => {
+      let release: (() => void) | undefined;
+      let gated = false;
+      const real = ctx.store.updateCall.bind(ctx.store);
+      ctx.store.updateCall = async (r, c, fn) => {
+        if (gated) return real(r, c, fn);
+        gated = true;
+        // The write commits, and its answer is held back: the end arrives after the slot was taken.
+        const out = await real(r, c, fn);
+        await new Promise<void>((res) => (release = res));
+        return out;
+      };
+      return { ready: () => vi.waitFor(() => expect(release).toBeTypeOf('function')), release: () => release!() };
+    };
+
+    it('takes no slot and writes nothing when the socket closed during the initial reads', async () => {
+      const ctx = await setup();
+      const before = await calls(ctx);
+      const release = holdInitialReads(ctx);
+      const starting = ctx.session.onMessage(startMessage());
+      await tick();
+      await ctx.session.onSocketClosed();
+      release();
+      await starting;
+      expect(await calls(ctx)).toEqual(before);
+      expect(ctx.live.sessions).toEqual([]);
+    });
+
+    it('takes no slot when the socket closes while the slot write is waiting to run', async () => {
+      const ctx = await setup();
+      const before = await calls(ctx);
+      let release!: () => void;
+      const real = ctx.store.updateCall.bind(ctx.store);
+      ctx.store.updateCall = async (r, c, fn) => {
+        await new Promise<void>((res) => (release = res));
+        return real(r, c, fn);
+      };
+      const starting = ctx.session.onMessage(startMessage());
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      await ctx.session.onSocketClosed();
+      release();
+      await starting;
+      ctx.store.updateCall = real;
+      expect(await calls(ctx)).toEqual(before);
+    });
+
+    it('records this stream as dropped when a reconnect closes during the slot write, without keeping the earlier stream’s ending', async () => {
+      const ctx = await setup({ call: { streams: 1, conversation: { endedBy: 'gateway_error', at: '2026-10-02T01:05:00.000Z', stream: 1 } } });
+      const slot = holdSlotWrite(ctx);
+      const starting = ctx.session.onMessage(startMessage());
+      await slot.ready();
+      const closing = ctx.session.onSocketClosed();
+      slot.release();
+      await Promise.all([starting, closing]);
+      await vi.waitFor(async () => expect((await calls(ctx)).conversation).toMatchObject({ endedBy: 'stream_dropped', stream: 2 }));
+      expect((await calls(ctx)).streams).toBe(2);
+    });
+
+    it('keeps a Twilio stop that arrives during admission as an intentional end', async () => {
+      const ctx = await setup();
+      const slot = holdSlotWrite(ctx);
+      const starting = ctx.session.onMessage(startMessage());
+      await slot.ready();
+      const stopping = ctx.session.onMessage(JSON.stringify({ event: 'stop' }));
+      await stopping;
+      await ctx.session.onSocketClosed();
+      slot.release();
+      await starting;
+      await vi.waitFor(async () => expect((await calls(ctx)).conversation?.endedBy).toBe('resident'));
+    });
+
+    it('does not let a late finish from an older stream replace a newer stream’s ending', async () => {
+      const ctx = await setup();
+      await ctx.session.onMessage(startMessage());
+      await ctx.store.updateCall(IDS.residentId, IDS.callId, (c) => ({ ...c, streams: 2, conversation: { endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2 } }));
+      await ctx.session.onSocketClosed();
+      expect((await calls(ctx)).conversation).toEqual({ endedBy: 'agent', at: '2026-10-02T01:09:00.000Z', stream: 2 });
+    });
+
+    it('takes only one start per socket', async () => {
+      const ctx = await setup();
+      await Promise.all([ctx.session.onMessage(startMessage()), ctx.session.onMessage(startMessage())]);
+      expect((await calls(ctx)).streams).toBe(1);
+      expect(ctx.live.sessions).toHaveLength(1);
+    });
   });
 
   it('writes nothing to the call for a connection that was refused', async () => {

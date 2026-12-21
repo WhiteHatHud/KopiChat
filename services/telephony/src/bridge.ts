@@ -305,7 +305,8 @@ export function legOutcomeFromTwilio(callStatus: string | undefined): EmergencyL
   }
 }
 
-export type LegStatusResult = 'updated' | 'unchanged' | 'unknown_leg';
+/** `stale`: the callback belongs to an earlier attempt or another call; it is ignored. */
+export type LegStatusResult = 'updated' | 'unchanged' | 'unknown_leg' | 'stale';
 
 /**
  * Records one status callback on the leg it is about, and on no other. Record-only: it neither
@@ -326,13 +327,23 @@ export async function recordLegStatus(
   await deps.store.updateCall(ids.residentId, ids.callId, (c: CallRecord) => {
     result = 'unknown_leg';
     const legs = c.emergency?.legs;
-    const i = legs?.findIndex((l) => l.recipient === recipient) ?? -1;
-    if (!legs || i < 0) return null;
+    if (!legs) return null;
+    // The leg is the one the attempt in the URL owns. A recipient can have more than one leg (a
+    // number that changed between attempts), so the recipient alone does not say which. A leg written
+    // before attempt ids existed has none: then only a callback with none and the leg's own call id counts.
+    const i = attempt
+      ? legs.findIndex((l) => l.recipient === recipient && l.attemptId === attempt)
+      : legs.findIndex((l) => l.recipient === recipient && !l.attemptId && l.providerCallId === sid);
+    if (i < 0) {
+      // A leg exists for this recipient but this callback is not for it: an earlier attempt's, or a stranger's.
+      result = legs.some((l) => l.recipient === recipient) ? 'stale' : 'unknown_leg';
+      return null;
+    }
     const leg = legs[i]!;
-    // Only the attempt that owns the leg may record on it, and only for its own call. A leg written
-    // before attempts existed has no id, and then only a callback with none and its own call id counts.
-    if (leg.attemptId ? attempt !== leg.attemptId : attempt || leg.providerCallId !== sid) return null;
-    if (leg.providerCallId && leg.providerCallId !== sid) return null;
+    if (leg.providerCallId && leg.providerCallId !== sid) {
+      result = 'stale';
+      return null;
+    }
     const next = advanceLeg(leg.providerCallId ? leg : { ...leg, providerCallId: sid }, outcome, at, params.ErrorCode);
     result = next === leg ? 'unchanged' : 'updated';
     if (next === leg) return null;

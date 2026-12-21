@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createTelephonyServer } from '../src/app.js';
 import { handleEmergencyKeypress, initiateEmergencyBridge } from '../src/bridge.js';
 import { AUTH_TOKEN, BASE_URL, FakeVerifier, makeDeps, NOW, resident } from './fixtures.js';
-import { signTwilioWebhook } from '../src/twilio.js';
+import { signTwilioWebhook, TelephonyError } from '../src/twilio.js';
 
 const IDS = { residentId: 'res-1', callId: '2026-10-02-0' };
 const FAMILY_SID = 'CA-family-1';
@@ -209,6 +209,22 @@ describe('one dial attempt per claim (at-least-once, best-effort)', () => {
     }));
     await status(ctx, 'family', 'CA-stranger', 'in-progress', {}, 'attempt-1');
     expect((await leg(ctx, 'family')).providerCallId).toBeUndefined();
+  });
+
+  it('records a callback on the new leg when the recipient’s number changed between attempts', async () => {
+    const ctx = await setup();
+    ctx.telephony.next = async (req) => (req.to === TO.family ? Promise.reject(new TelephonyError('Twilio 503', true)) : { providerCallId: STAFF_SID });
+    expect((await initiateEmergencyBridge(ctx.deps, IDS)).outcome).toBe('retry_later');
+    await ctx.store.updateResident('res-1', (r) => ({ ...r, family: { ...r.family!, sms: '+6591230009' } }));
+    ctx.telephony.next = async () => ({ providerCallId: 'CA-new-family' });
+    await initiateEmergencyBridge(ctx.deps, IDS);
+    const before = await legs(ctx);
+    expect(before.filter((l) => l.recipient === 'family')).toHaveLength(2);
+    const attempt = attemptOf(ctx, '+6591230009');
+    expect((await status(ctx, 'family', 'CA-new-family', 'in-progress', {}, attempt)).statusCode).toBe(204);
+    const after = await legs(ctx);
+    expect(after.find((l) => l.to === '+6591230009')).toMatchObject({ outcome: 'answered', providerCallId: 'CA-new-family' });
+    expect(after.find((l) => l.to === TO.family)).toEqual(before.find((l) => l.to === TO.family));
   });
 
   it('keeps a newer claim when a stale attempt finishes dialling, and does not take over its SID', async () => {

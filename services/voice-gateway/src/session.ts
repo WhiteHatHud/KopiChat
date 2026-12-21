@@ -174,6 +174,10 @@ export class VoiceCallSession {
   private streamNo = 1;
   /** A stream slot was taken for this socket, so ending it must be recorded even before it is active. */
   private slotTaken = false;
+  /** One `start` per socket: set as soon as one arrives, so a second cannot begin admission too. */
+  private startSeen = false;
+  /** How the socket ended before its start was admitted (a Twilio stop is not a drop), for the record once it is. */
+  private earlyEnd?: ConversationEnd;
   private previousTurns: Turn[] = [];
   private prior?: CallMemoryContext;
   private items: readonly ScreenItem[] = [];
@@ -295,7 +299,8 @@ export class VoiceCallSession {
   }
 
   private async onStart(msg: { start?: any; streamSid?: string }): Promise<void> {
-    if (this.state !== 'waiting') return;
+    if (this.state !== 'waiting' || this.startSeen) return;
+    this.startSeen = true;
     const start = msg.start ?? {};
     const p = (start.customParameters ?? {}) as Record<string, unknown>;
     const residentId = typeof p.residentId === 'string' ? p.residentId : '';
@@ -306,6 +311,8 @@ export class VoiceCallSession {
     const [call, resident] = residentId && callId
       ? await Promise.all([this.deps.store.getCall(residentId, callId), this.deps.store.getResident(residentId)])
       : [null, null];
+    // The socket ended during the reads: no slot may be taken for it.
+    if (this.state !== 'waiting') return;
     if (
       !call ||
       !LIVE_CALL_STATUSES.has(call.status) ||
@@ -333,6 +340,8 @@ export class VoiceCallSession {
     const updated = await this.deps.store.updateCall(residentId, callId, (c) => {
       // A transaction may run this more than once; only the run that wrote counts.
       admitted = false;
+      // The socket may have ended while this write waited its turn; then it takes nothing.
+      if (this.state !== 'waiting') return null;
       // Everything the first read decided is decided again on the current record: the status
       // webhook may have bound a Twilio id, or the token or media state may have changed since.
       if (
@@ -351,6 +360,7 @@ export class VoiceCallSession {
         ...(!c.providerCallId ? { providerCallId: callSid } : {}),
       };
     });
+    if (!admitted && this.state !== 'waiting') return;
     if (!admitted) {
       this.deps.log.warn({ residentId, callId }, 'rejected media stream');
       this.state = 'done';
@@ -362,7 +372,7 @@ export class VoiceCallSession {
     this.slotTaken = true;
     if (this.state !== 'waiting') {
       // The socket closed while the slot was being taken, and `finish` had nothing to record yet.
-      await this.recordDropBeforeStart(residentId, callId);
+      await this.recordEndBeforeStart(residentId, callId);
       return;
     }
     this.previousTurns = call.transcript ?? [];
@@ -926,13 +936,20 @@ export class VoiceCallSession {
     if (this.state === 'active') this.socket.send(JSON.stringify(msg));
   }
 
-  private async recordDropBeforeStart(residentId: string, callId: string): Promise<void> {
+  /**
+   * The socket ended after its slot was taken but before the stream was active. The ending is
+   * written for this stream's slot, replacing an earlier stream's ending and never a later one's.
+   */
+  private async recordEndBeforeStart(residentId: string, callId: string): Promise<void> {
+    const stream = this.streamNo;
     try {
       await this.deps.store.updateCall(residentId, callId, (c) =>
-        c.conversation ? null : { ...c, conversation: { endedBy: 'stream_dropped', at: new Date().toISOString() } },
+        (c.conversation?.stream ?? 0) >= stream
+          ? null
+          : { ...c, conversation: { endedBy: this.earlyEnd ?? 'stream_dropped', at: new Date().toISOString(), stream } },
       );
     } catch (err) {
-      this.deps.log.error({ residentId, callId, err: (err as Error).message }, 'failed to record a stream that closed while starting');
+      this.deps.log.error({ residentId, callId, err: (err as Error).message }, 'failed to record a stream that ended while starting');
     }
   }
 
@@ -954,6 +971,7 @@ export class VoiceCallSession {
     this.live?.close();
     this.live = undefined;
     if (!started || !this.ids) {
+      this.earlyEnd = reason;
       this.state = 'done';
       this.socket.close();
       return;
@@ -970,9 +988,11 @@ export class VoiceCallSession {
         return {
           ...c,
           ...(keep ? { transcript } : {}),
-          conversation: {
+          // A later stream's ending stays when this stream's finish arrives after it.
+          conversation: (c.conversation?.stream ?? 0) > this.streamNo ? c.conversation : {
             endedBy: reason,
             at,
+            stream: this.streamNo,
             ...(checks ? { endChecks: checks } : {}),
             ...(this.silenceEscalated && (reason === 'silent_after_greeting' || reason === 'stopped_responding') ? { noResponseEscalated: true } : {}),
           },

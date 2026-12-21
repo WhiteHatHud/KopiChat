@@ -193,6 +193,11 @@ export interface CallRecord {
   conversation?: {
     endedBy: ConversationEnd;
     at: string;
+    /**
+     * The media stream (the slot number in `streams`) this ending belongs to. A later stream's ending
+     * is never replaced by an earlier stream's finishing late.
+     */
+    stream?: number;
     /** Issue #10: how often the checks kept the call open when the model asked to hang up. */
     endChecks?: EndChecks;
     /** Configured no-response prompts were exhausted: escalate as I1 rather than I4. */
