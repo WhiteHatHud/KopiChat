@@ -55,7 +55,8 @@ describe('TwilioSms', () => {
     [400, 21211, false],
     [500, 20500, true],
     [429, 20429, true],
-    [401, 20003, true],
+    [401, 'provider_auth', false],
+    [403, 'provider_auth', false],
   ])('classifies HTTP %i as retryable=%s', async (status, code, retry) => {
     const err = await rejection(sms(fetchReturning(status, { code, message: 'nope' })).send(entry()));
     expect(err).toMatchObject({ retryable: retry, code: String(code) });
@@ -145,6 +146,9 @@ describe('SendGridEmail', () => {
       message: 'SendGrid 400: bad address',
     });
     expect(await rejection(email(fetchReturning(503, {})).send(mail))).toMatchObject({ retryable: true, message: 'SendGrid 503: unknown error' });
+    for (const status of [401, 403]) {
+      expect(await rejection(email(fetchReturning(status, {})).send(mail))).toMatchObject({ retryable: false, code: 'provider_auth' });
+    }
   });
 
   it('uses the public API by default', async () => {

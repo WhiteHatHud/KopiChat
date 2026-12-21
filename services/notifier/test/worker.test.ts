@@ -130,6 +130,13 @@ describe('dispatchOutboxEntry', () => {
     expect((await store.getOutbox(e.id))!.status).toBe('failed');
   });
 
+  it('keeps provider auth failures failed without retrying', async () => {
+    const { store, sms, deps } = await setup();
+    sms.failWith(new DeliveryError('auth rejected', false, 'provider_auth'));
+    expect(await dispatchOutboxEntry(deps, e.id)).toMatchObject({ outcome: 'failed', error: { code: 'provider_auth', retryable: false } });
+    expect(await store.getOutbox(e.id)).toMatchObject({ status: 'failed', attempts: 1, lastError: { code: 'provider_auth' } });
+  });
+
   it('treats unexpected errors as temporary', async () => {
     const { sms, deps } = await setup();
     sms.failWith(new Error('socket hang up'), 'weird');

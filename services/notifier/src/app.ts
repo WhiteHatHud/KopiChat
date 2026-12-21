@@ -38,7 +38,9 @@ export function createNotifierServer(deps: NotifierAppDeps): FastifyInstance {
     const result = await dispatchOutboxEntry(deps, id);
     // Addresses are personal data; logs carry the entry id only.
     const log = { outboxId: id, ...result };
-    if (result.outcome === 'failed') req.log.error(log, 'notification failed permanently');
+    if (result.outcome === 'failed' && result.error.code === 'provider_auth') {
+      req.log.error({ outboxId: id, channel: (await deps.store.getOutbox(id))?.channel, code: 'provider_auth' }, 'notification provider authentication failed; check service configuration');
+    } else if (result.outcome === 'failed') req.log.error(log, 'notification failed permanently');
     else if (result.outcome === 'retry' || result.outcome === 'skipped') req.log.warn(log, 'notification not sent');
     else req.log.info(log, 'notification');
     return reply.status(result.outcome === 'retry' || result.outcome === 'busy' ? 503 : 200).send(result);
