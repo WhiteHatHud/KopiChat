@@ -36,11 +36,15 @@ export function parseAllowlist(raw) {
 function normalize(allowlist) {
   if (Array.isArray(allowlist)) {
     if (allowlist.length === 0) throw new DestinationGuardError('allowlist_missing', 'the destination allowlist is empty');
-    return allowlist.map((e) => {
+    const out = [];
+    // An index loop, not `map`: `map` skips the holes of a sparse array, so `[valid, <hole>]` would pass.
+    for (let i = 0; i < allowlist.length; i++) {
+      const e = allowlist[i];
       const entry = typeof e === 'string' ? e.trim() : '';
-      if (!E164.test(entry)) throw new DestinationGuardError('allowlist_malformed', 'the destination allowlist must hold E.164 numbers');
-      return entry;
-    });
+      if (!(i in allowlist) || !E164.test(entry)) throw new DestinationGuardError('allowlist_malformed', 'the destination allowlist must hold E.164 numbers');
+      out.push(entry);
+    }
+    return out;
   }
   return parseAllowlist(allowlist);
 }

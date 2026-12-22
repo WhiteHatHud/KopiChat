@@ -1,5 +1,5 @@
 import websocket from '@fastify/websocket';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from 'fastify';
 import { VoiceCallSession, type VoiceSessionDeps } from './session.js';
 import { STREAM_PATH, verifyStreamHandshake, type StreamSignatureConfig, type StreamVerdict } from './streamSignature.js';
 
@@ -17,18 +17,16 @@ export interface VoiceGatewayDeps extends Omit<VoiceSessionDeps, 'log' | 'reqId'
 }
 
 /**
- * Fastify's default request log carries the full URL and the Host header. For the stream route that
- * would put a probe's query string in the log, so it gets the method and the fixed route name only.
+ * Fastify's default request log carries the full URL and the Host header, and an attacker chooses both.
+ * Only the fixed routes are named; any other target is logged as a label, never its path or query.
  */
+const KNOWN_ROUTES = new Set([STREAM_PATH, '/health', '/healthz']);
 function requestSerializer(req: FastifyRequest) {
-  const path = (req.url ?? '').split('?')[0];
-  if (path === STREAM_PATH || path?.startsWith(`${STREAM_PATH}/`)) return { method: req.method, route: STREAM_PATH };
+  const path = (req.url ?? '').split('?')[0] ?? '';
   return {
     method: req.method,
-    url: req.url,
-    host: req.host,
+    route: KNOWN_ROUTES.has(path) ? path : '<unmatched>',
     remoteAddress: req.ip,
-    remotePort: req.socket ? req.socket.remotePort : undefined,
   };
 }
 
@@ -53,7 +51,20 @@ function loggerOptions(logger: VoiceGatewayDeps['logger']) {
 }
 
 export function createGatewayServer(deps: VoiceGatewayDeps): FastifyInstance {
-  const app = Fastify({ logger: loggerOptions(deps.logger) });
+  const app = Fastify({
+    logger: loggerOptions(deps.logger),
+  });
+  // Fastify's default 404 and error logs embed the raw URL and the error message, which can echo it.
+  app.setNotFoundHandler((req, reply) => {
+    req.log.info({ reqId: req.id, method: req.method }, 'route not found');
+    return reply.code(404).send({ error: 'Not Found' });
+  });
+  app.setErrorHandler((err: FastifyError, req, reply) => {
+    const statusCode = typeof err.statusCode === 'number' && err.statusCode >= 400 ? err.statusCode : 500;
+    req.log[statusCode >= 500 ? 'error' : 'info']({ reqId: req.id, method: req.method, statusCode, code: err.code }, 'request failed');
+    reply.statusCode = statusCode;
+    return reply.send({ error: statusCode >= 500 ? 'Internal Server Error' : 'Request failed' });
+  });
   void app.register(websocket, { options: { maxPayload: 256 * 1024 } });
 
   app.get('/healthz', async () => ({ ok: true }));
@@ -111,7 +122,8 @@ export function createGatewayServer(deps: VoiceGatewayDeps): FastifyInstance {
         if (session.currentState === 'waiting') void session.finish('gateway_error');
       }, deps.startTimeoutMs ?? 10_000);
       socket.on('message', (data) => {
-        session.onMessage(data.toString()).catch((err: Error) => req.log.error({ err: err.message }, 'stream message failed'));
+        // After admission the ids are bound to a real call, so the message is kept for diagnosis.
+        session.onMessage(data.toString()).catch((err: Error) => req.log.error({ reqId: req.id, err: err.message }, 'stream message failed'));
       });
       socket.on('close', () => {
         clearTimeout(timeout);

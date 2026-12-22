@@ -300,7 +300,16 @@ export class VoiceCallSession {
     }
     switch (msg.event) {
       case 'start':
-        return this.onStart(msg);
+        return this.onStart(msg).catch((err: unknown) => {
+          // Before admission the ids are the client's. A store error can embed them (a Firestore
+          // invalid-path message does), so it is logged by label only and the stream fails closed.
+          if (this.slotTaken) throw err;
+          this.deps.log.warn({ reqId: this.reqId, reason: 'start_error' }, 'rejected media stream');
+          if (this.state === 'waiting') {
+            this.state = 'done';
+            this.socket.close();
+          }
+        });
       case 'media':
         return this.onMedia(msg.media);
       case 'mark':

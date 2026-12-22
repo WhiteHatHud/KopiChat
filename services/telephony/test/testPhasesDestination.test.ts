@@ -145,6 +145,19 @@ describe('guard primitives', () => {
     }
   });
 
+  it('refuses an array allowlist with holes or non-string entries, and never dials', async () => {
+    const sparse: unknown[] = [ALLOWED, undefined];
+    delete sparse[1];
+    const holeFirst: unknown[] = new Array(2);
+    holeFirst[1] = ALLOWED;
+    const bad: unknown[] = [sparse, holeFirst, [ALLOWED, undefined], [ALLOWED, null], [ALLOWED, 5], [ALLOWED, {}], [ALLOWED, ''], [ALLOWED, ['x']]];
+    for (const list of bad) {
+      const dial = vi.fn(async (to: string) => to);
+      await expect(guardedDial(ALLOWED, list, dial), JSON.stringify(list)).rejects.toThrow(DestinationGuardError);
+      expect(dial).not.toHaveBeenCalled();
+    }
+  });
+
   it('calls dial once with the checked destination, and never on a refusal', async () => {
     const dial = vi.fn(async (to: string) => to);
     await expect(guardedDial(ALLOWED, ALLOWED, dial)).resolves.toBe(ALLOWED);
