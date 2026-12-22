@@ -44,12 +44,10 @@ export function shouldKeepFollowing(p: CallProgress, nowMs: number, terminalSinc
   return nowMs - terminalSince < FOLLOW_ALERTS_MS;
 }
 
-/**
- * Consecutive failed requests after which the button stops asking: about a minute at the 3 s cadence.
- * Before this bound the component retried errors for ever (fad9b75); an active call still is retried
- * until the bound, and an ended one only inside `FOLLOW_ALERTS_MS`.
- */
-export const MAX_POLL_ERRORS = 20;
+/** The normal gap between requests. */
+export const POLL_MS = 3000;
+/** The longest gap after repeated errors; polling never gives up on a call that may still be active. */
+export const MAX_POLL_DELAY_MS = 30_000;
 
 export interface PollState {
   /** The newest good response, or null before any. */
@@ -60,16 +58,54 @@ export interface PollState {
   errors: number;
 }
 
+/** The gap before the next request: the normal pace for a blip, then doubling to the cap while errors continue. */
+function backoffMs(errors: number): number {
+  return errors <= 1 ? POLL_MS : Math.min(POLL_MS * 2 ** (errors - 1), MAX_POLL_DELAY_MS);
+}
+
 /**
- * One decision, taken when the next request is scheduled and again when its timer fires, so that no
- * request starts after the window has expired or the error bound is reached. An error is judged on
- * the last good response.
+ * One decision, taken when the next request is scheduled and again when its timer fires. An error is
+ * judged on the last good response. Errors slow the polling down (`backoffMs`) but never stop it for a
+ * call that is, or may be, active, so the status recovers once the service does; an ended call is
+ * followed only inside `FOLLOW_ALERTS_MS`.
  */
-export function pollDecision(s: PollState, nowMs: number): { keep: boolean; state: PollState } {
-  if (s.errors >= MAX_POLL_ERRORS) return { keep: false, state: s };
-  if (!s.last) return { keep: true, state: s };
+export function pollDecision(s: PollState, nowMs: number): { keep: boolean; delayMs: number; state: PollState } {
+  const delayMs = backoffMs(s.errors);
+  if (!s.last) return { keep: true, delayMs, state: s };
   const terminalSince = s.terminalSince ?? (isManualCallActive(s.last.status) ? null : nowMs);
-  return { keep: shouldKeepFollowing(s.last, nowMs, terminalSince), state: { ...s, terminalSince } };
+  return { keep: shouldKeepFollowing(s.last, nowMs, terminalSince), delayMs, state: { ...s, terminalSince } };
+}
+
+export interface PollStepDeps<T> {
+  token: () => Promise<T>;
+  request: (token: T) => Promise<CallProgress>;
+  /** A monotonic clock (performance.now). */
+  now: () => number;
+  /** True once the button has been cleaned up. */
+  isCancelled: () => boolean;
+}
+
+/**
+ * One request, with the decision taken again after the token wait, because that wait can outlast the
+ * follow window or the button. No request is sent if the window has ended or the button is gone.
+ * `progress` is the new good response, or null.
+ */
+export async function runPollStep<T>(deps: PollStepDeps<T>, state: PollState): Promise<{ state: PollState; progress: CallProgress | null; requested: boolean }> {
+  let token: T;
+  try {
+    token = await deps.token();
+  } catch {
+    return { state: { ...state, errors: state.errors + 1 }, progress: null, requested: false };
+  }
+  if (deps.isCancelled()) return { state, progress: null, requested: false };
+  const d = pollDecision(state, deps.now());
+  if (!d.keep) return { state: d.state, progress: null, requested: false };
+  try {
+    const progress = await deps.request(token);
+    return { state: { ...d.state, last: progress, errors: 0 }, progress, requested: true };
+  } catch {
+    return { state: { ...d.state, errors: d.state.errors + 1 }, progress: null, requested: true };
+  }
 }
 
 const NOT_PLACED: Record<string, string> = {
@@ -95,6 +131,13 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
       // The conversation has ended as an emergency and the senior is on hold for the live bridge.
       if (p.endedBy === 'emergency') {
         if (p.emergencyNobodyRung) return `${name} may need help now. KopiChat could not reach any care contact automatically; open the case.`;
+        const legs = p.emergencyLegs;
+        if (legs?.length && legs.every((leg) => leg.settled) && !legs.some((leg) => leg.answered || leg.acknowledged)) {
+          // Every alert call has ended and nobody picked up: the senior is still waiting, and nothing is on its way.
+          return legs.some((leg) => leg.placed)
+            ? `${name} may need help now. KopiChat’s alert calls were not answered; open the case.`
+            : `${name} may need help now. KopiChat could not reach any care contact automatically; open the case.`;
+        }
         return `${name} may need help now. KopiChat is alerting care contacts to join the call.`;
       }
       return `KopiChat is on the call with ${name}.`;

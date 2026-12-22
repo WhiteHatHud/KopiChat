@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FOLLOW_ALERTS_MS, formatManualCallStatus, isManualCallActive, MAX_POLL_ERRORS, pollDecision, type PollState, shouldKeepFollowing, type CallProgress } from '../src/callNow';
+import { FOLLOW_ALERTS_MS, formatManualCallStatus, isManualCallActive, MAX_POLL_DELAY_MS, POLL_MS, pollDecision, runPollStep, type PollState, shouldKeepFollowing, type CallProgress } from '../src/callNow';
 
 const p = (overrides: Partial<CallProgress>): CallProgress => ({
   id: '2026-10-01-now-1',
@@ -131,6 +131,28 @@ describe('following a call staff asked for', () => {
     });
   });
 
+  describe('in-progress emergency whose alert calls have all ended', () => {
+    const live = (legs: CallProgress['emergencyLegs']) => formatManualCallStatus(p({ status: 'in_progress', endedBy: 'emergency', emergencyLegs: legs }), 'Auntie Mei');
+    const l = (o: object) => ({ role: 'staff' as const, outcome: 'busy', answered: false, acknowledged: false, placed: true, settled: true, ...o });
+    const alerting = 'Auntie Mei may need help now. KopiChat is alerting care contacts to join the call.';
+
+    it('says the alert calls were not answered once every dialled leg has settled unanswered', () => {
+      expect(live([l({}), l({ role: 'family', outcome: 'no_answer' })])).toBe('Auntie Mei may need help now. KopiChat’s alert calls were not answered; open the case.');
+    });
+
+    it('says nobody could be dialled when every leg ended without a dial', () => {
+      expect(live([l({ placed: false, outcome: null })])).toBe('Auntie Mei may need help now. KopiChat could not reach any care contact automatically; open the case.');
+    });
+
+    it('keeps the alerting text while a leg is unsettled, one was answered, or legs are unknown', () => {
+      expect(live([l({}), l({ role: 'family', outcome: 'ringing', settled: false })])).toBe(alerting);
+      expect(live([l({ outcome: 'answered', answered: true, settled: false })])).toBe(alerting);
+      expect(live([l({ outcome: 'completed', answered: true })])).toBe(alerting);
+      expect(live(undefined)).toBe(alerting);
+      expect(live([])).toBe(alerting);
+    });
+  });
+
   describe('each poll decision, when scheduling and when the timer fires', () => {
     const rung = [{ role: 'staff' as const, outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false }];
     const ended = () => p({ status: 'completed', endedBy: 'emergency', emergencyLegs: rung });
@@ -138,27 +160,76 @@ describe('following a call staff asked for', () => {
 
     it('starts the window the first time an ended call is seen, and never restarts it', () => {
       const first = pollDecision(st({ last: ended() }), 500);
-      expect(first).toEqual({ keep: true, state: st({ last: ended(), terminalSince: 500 }) });
+      expect(first).toEqual({ keep: true, delayMs: POLL_MS, state: st({ last: ended(), terminalSince: 500 }) });
       expect(pollDecision(first.state, 500 + FOLLOW_ALERTS_MS - 1).keep).toBe(true);
       expect(pollDecision(first.state, 500 + FOLLOW_ALERTS_MS).keep).toBe(false);
     });
 
-    it('refuses to start a request after the window has expired, even though it was scheduled inside it', () => {
-      const scheduled = pollDecision(st({ last: ended() }), 500 + FOLLOW_ALERTS_MS - 1000);
-      expect(scheduled.keep).toBe(true);
-      const firing = pollDecision({ ...scheduled.state, terminalSince: 500 }, 500 + FOLLOW_ALERTS_MS + 2000);
-      expect(firing.keep).toBe(false);
+    it('backs off after repeated errors, up to a cap, and returns to the normal pace after one good response', () => {
+      const delays = [0, 1, 2, 3, 4, 5, 6, 40].map((errors) => pollDecision(st({ last: p({ status: 'in_progress' }), errors }), 1).delayMs);
+      expect(delays).toEqual([POLL_MS, POLL_MS, 6000, 12000, 24000, MAX_POLL_DELAY_MS, MAX_POLL_DELAY_MS, MAX_POLL_DELAY_MS]);
+      expect(MAX_POLL_DELAY_MS).toBe(30_000);
     });
 
-    it('keeps retrying errors for an active call or before the first response, up to the error bound', () => {
-      expect(pollDecision(st(), 1).keep).toBe(true);
-      expect(pollDecision(st({ last: p({ status: 'in_progress' }), errors: MAX_POLL_ERRORS - 1 }), 1).keep).toBe(true);
-      expect(pollDecision(st({ errors: MAX_POLL_ERRORS }), 1).keep).toBe(false);
-      expect(pollDecision(st({ last: p({ status: 'in_progress' }), errors: MAX_POLL_ERRORS }), 1).keep).toBe(false);
+    it('never gives up on an active call or on one that has not loaded, so status recovers by itself', () => {
+      expect(pollDecision(st({ errors: 500 }), 1).keep).toBe(true);
+      expect(pollDecision(st({ last: p({ status: 'in_progress' }), errors: 500 }), 1).keep).toBe(true);
     });
 
-    it('allows 20 consecutive errors, about a minute at the 3 s cadence', () => {
-      expect(MAX_POLL_ERRORS).toBe(20);
+    it('still ends the follow window of an ended call whatever the errors', () => {
+      expect(pollDecision(st({ last: ended(), terminalSince: 0, errors: 9 }), FOLLOW_ALERTS_MS).keep).toBe(false);
+    });
+  });
+
+  describe('one poll step', () => {
+    const rung = [{ role: 'staff' as const, outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false }];
+    const endedAt0: PollState = { last: p({ status: 'completed', endedBy: 'emergency', emergencyLegs: rung }), terminalSince: 0, errors: 0 };
+    const make = (o: { now?: () => number; cancelled?: () => boolean; tokenGate?: () => void } = {}) => {
+      const requests: string[] = [];
+      let clock = 0;
+      const deps = {
+        token: async () => {
+          o.tokenGate?.();
+          return 'tok';
+        },
+        request: async (t: string) => {
+          requests.push(t);
+          return p({ status: 'in_progress' });
+        },
+        now: o.now ?? (() => clock),
+        isCancelled: o.cancelled ?? (() => false),
+      };
+      return { deps, requests, setClock: (n: number) => (clock = n) };
+    };
+
+    it('asks once and records the answer', async () => {
+      const t = make();
+      const r = await runPollStep(t.deps, { last: null, terminalSince: null, errors: 3 });
+      expect(t.requests).toEqual(['tok']);
+      expect(r).toMatchObject({ requested: true, progress: { status: 'in_progress' }, state: { errors: 0 } });
+    });
+
+    it('makes no request when the token arrives after the follow window has ended', async () => {
+      const t = make();
+      const r = await runPollStep({ ...t.deps, token: async () => { t.setClock(FOLLOW_ALERTS_MS + 5); return 'tok'; } }, endedAt0);
+      expect(t.requests).toEqual([]);
+      expect(r.requested).toBe(false);
+    });
+
+    it('makes no request when the button was cleaned up while the token was awaited', async () => {
+      let cancelled = false;
+      const t = make({ cancelled: () => cancelled, tokenGate: () => { cancelled = true; } });
+      const r = await runPollStep(t.deps, { last: null, terminalSince: null, errors: 0 });
+      expect(t.requests).toEqual([]);
+      expect(r.requested).toBe(false);
+    });
+
+    it('counts a failed token or request as one error, and reports no progress', async () => {
+      const t = make();
+      const bad = await runPollStep({ ...t.deps, request: async () => { throw new Error('x'); } }, { last: null, terminalSince: null, errors: 1 });
+      expect(bad).toMatchObject({ requested: true, progress: null, state: { errors: 2 } });
+      const noToken = await runPollStep({ ...t.deps, token: async () => { throw new Error('x'); } }, { last: null, terminalSince: null, errors: 1 });
+      expect(noToken).toMatchObject({ requested: false, progress: null, state: { errors: 2 } });
     });
   });
 });

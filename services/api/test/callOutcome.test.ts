@@ -177,7 +177,7 @@ describe('Call Now progress: emergency alert calls', () => {
       call({
         id: '2026-10-01-0',
         conversation: { endedBy: 'emergency', at: NOW.toISOString() },
-        emergency: { at: NOW.toISOString(), caseId: 'case-1', legs: [placedLeg('family', FAMILY_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString(), acknowledgedAt: NOW.toISOString() })] },
+        emergency: { at: NOW.toISOString(), caseId: 'case-1', nobodyRung: true, legs: [placedLeg('family', FAMILY_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString(), acknowledgedAt: NOW.toISOString() })] },
       } as never),
     ]);
     const res = await ctx.app.inject({ method: 'GET', url: '/api/family/residents/res-1/dashboard', ...ctx.as('familyPhone') });
@@ -186,6 +186,7 @@ describe('Call Now progress: emergency alert calls', () => {
     expect(res.json().calls).toHaveLength(1);
     expect(res.body).not.toContain('emergencyLegs');
     expect(res.body).not.toContain('emergencyNobodyRung');
+    expect(res.body).not.toContain('nobodyRung');
     expect(res.body).not.toContain('acknowledged');
     expect(res.body).not.toContain(FAMILY_LEG_TO);
   });

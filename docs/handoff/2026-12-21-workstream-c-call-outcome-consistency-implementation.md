@@ -136,3 +136,16 @@ Final mapping, also in the comment on `presentEmergencyLeg` (`services/api/src/v
 ### Failing-first (round 3)
 
 Source files restored to `7bf8c83`: 8 of 40 failed in `callOutcome.test.ts` and `callNow.test.ts` (32 passed): neutral completed wording, no-evidence wording, nobody-rung in-progress wording, four `pollDecision` tests (window start, no request after the window at fire time, error bound, bound value), and the outcome-only answered leg. Characterisation (passes on `7bf8c83`): the family test's new assertions.
+
+## Review round 4
+
+This round supersedes the round 3 polling description (G1): the 20-error stop (`MAX_POLL_ERRORS`) is removed.
+
+- **H1, what is guaranteed.** `runPollStep` (`apps/web/src/callNow.ts`) takes injected `token`, `request`, `now` and `isCancelled`. After `await token()` it checks cancellation, then runs `pollDecision` at the current time, and only then sends the request. So no request is *started* after cleanup or after the 2-minute follow window, even when the token wait outlasts either. Not guaranteed: a request already in flight when the window ends or the button is cleaned up is not aborted (its result is discarded after cleanup), and the first request of a new call is not window-limited (there is no response yet). The component's timers are not tested; `runPollStep` and `pollDecision` are.
+- **H2.** Errors now back off instead of stopping: 3 s for the first error, then 6, 12, 24 s, capped at `MAX_POLL_DELAY_MS` = 30 s (`backoffMs`); the first good response resets to 3 s (`errors: 0`). An active call, or one that has not loaded yet, is therefore polled for as long as it may be active, at a bounded request rate, and the status recovers by itself. An ended call is still followed only inside `FOLLOW_ALERTS_MS` (2 minutes, `performance.now()`), whatever the errors. No markup or UI change. At `fad9b75` errors were retried at 3 s for ever; this is slower under errors, never faster.
+- **H3.** In progress, with legs present and every leg settled and none answered or acknowledged: "{name} may need help now. KopiChat’s alert calls were not answered; open the case." (if at least one leg was dialled), or "…could not reach any care contact automatically; open the case." (none dialled). The existing "is alerting care contacts to join the call" text stays while a leg is unsettled, one was answered, or legs are unknown or empty.
+- **H4.** The family characterisation test now seeds `nobodyRung: true` and asserts neither `nobodyRung` nor `emergencyNobodyRung` appears.
+
+### Failing-first (round 4)
+
+`callNow.ts` and `CallNowButton.tsx` restored to `d080714`: 8 of 47 failed in `callNow.test.ts` and `callOutcome.test.ts` (39 passed): the two H3 texts, backoff delays, never-give-up, and the four `runPollStep` tests (records the answer, none after the window at token time, none after cleanup, token/request errors counted). Passing on `d080714` (characterisation, or equal by chance): the H3 "keeps alerting text" cases, the follow window unchanged by errors, the window-start test (`delayMs` is undefined on both sides there), and the H4 family assertions.
