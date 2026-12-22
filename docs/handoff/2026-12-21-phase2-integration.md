@@ -37,7 +37,7 @@
 ## Outstanding requirements before live deployment
 
 1. **Firestore transaction verification.**
-   - The Firestore implementations of `applyKeyedSignal` and of the after-stream decision transaction are typechecked and reviewed, but have never run. The repo has no emulator suite, and local work forbids running one.
+   - The Firestore implementations of `applyKeyedSignal` and of the after-stream decision transaction are typechecked and reviewed, but have never run. Correction (2026-12-22): an emulator-gated suite does exist (`npm run test:emulator`, `services/api/test/store.contract.test.ts`), but it has no cases for these transactions, and no emulator was run in Phase 2.
    - Verify them against the emulator or a non-production project. Cover:
      - concurrent writers of the same claim;
      - a case closed under the transaction;
