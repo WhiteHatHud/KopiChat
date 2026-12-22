@@ -1,0 +1,71 @@
+# Handoff: Phase 3E, local implementation of the Twilio stream signature check and the test destination guard
+
+- Date: 2026-12-22
+- Branch: `t3/phase3e-ws-signature-impl`
+- Base: `a6764a6` (plan: [twilio-ws-signature-plan.md](../verification/twilio-ws-signature-plan.md), [ADR 0009](../adr/0009-twilio-media-stream-signature-verification.md), still **Proposed**)
+- Status: implemented and tested against mocks only. **Nothing is deployed, nothing was run against Twilio or any live service, no deploy script was touched.** Not pushed, not merged.
+
+## What changed
+
+| Area | Files |
+| --- | --- |
+| Signature primitive moved (plan 3.5) | `packages/cloud/src/twilioSignature.ts` (new), `packages/cloud/src/index.ts`; `services/telephony/src/twilio.ts` re-exports `signTwilioWebhook` and `verifyTwilioWebhook` (same function objects) |
+| Verifier (3.1 to 3.6) | `services/voice-gateway/src/streamSignature.ts` (new): `readStreamSignatureConfig`, `streamSignatureForms`, pure `verifyStreamHandshake`, labels-only verdicts |
+| Config | `services/voice-gateway/src/config.ts` adds `streamSignature`; `server.ts` passes it through only (`logger: true` at the original line is untouched) |
+| Hook (4.1) | `services/voice-gateway/src/app.ts`: `onRequest` hook scoped to the `/twilio/stream` scope; enforce replies 403 before the upgrade; any verifier error is a refusal; report never changes an outcome; `off` logs one startup warning |
+| Logging (4.1) | `session.ts`: server-generated `reqId` (Fastify `req.id`, `randomUUID()` fallback); the two `rejected media stream` lines now log `{ reqId, reason }` only |
+| Docs | `.env.example` (names only), `README.md` status line |
+| Destination guard (8.2, 8.3) | `test-phases/lib/destinationGuard.mjs` (+`.d.mts`), `test-phases/lib/dial.mjs` (+`.d.mts`): `dialPhase1Minimal`, `dialPhase1Client`, `dialPhase2`, `dialPhase3` |
+| Tests | `packages/cloud/test/twilioSignature.test.ts` (4), `services/voice-gateway/test/streamSignature.test.ts` (32), `streamSignatureApp.test.ts` (38), `services/telephony/test/testPhasesDestination.test.ts` (81); `config.test.ts` gains one expected field |
+
+Commits: `d7881d6` (cloud), `769008b` (gateway), `93ab204` (test-phases library). The handoff itself is a fourth commit.
+
+## Failing-first evidence (AGENTS.md section 5)
+
+Each new test file was run before its implementation existed and failed:
+- `twilioSignature.test.ts`: 4 of 4 failed (the functions were not exported from `@kopichat/cloud`).
+- `streamSignature.test.ts` and `streamSignatureApp.test.ts`: whole files failed, `Cannot find module '../src/streamSignature.js'`.
+- `testPhasesDestination.test.ts`: whole file failed, `Cannot find module '.../test-phases/lib/destinationGuard.mjs'`.
+
+These are module-missing failures, the weakest kind of red. To show the assertions bite, two temporary mutations were run and reverted: logging `residentId`/`callId` again in the refusal line fails T-L2 (i); making report mode refuse like enforce fails 5 of the report tests.
+
+## Results
+
+- `npm run check`: typecheck clean; 116 test files passed, 1 skipped; **1946 tests passed, 36 skipped** (155 of them new). `npm run build` passes. `git diff --check` is clean.
+- Voice-gateway admission tests are unchanged and pass.
+
+## Deviations from the plan, and why
+
+1. **`injectWS` has no `req.raw.rawHeaders`** (it builds the request in memory). `rawHeadersOf` in `app.ts` falls back to the parsed headers there; a real request always has `rawHeaders`. The wire-level duplicate-line case (two `X-Twilio-Signature` lines) is therefore tested over real loopback (`127.0.0.1`, ephemeral port, `ws` client), plus a verifier-level test on raw header arrays. No external network.
+2. **Request log serializer is in `app.ts`, not `server.ts`.** T-L1 requires that a probe's query string appear in no log line, and Fastify's default request log carries the URL and Host, so `createGatewayServer` now sets a `req` serializer that logs `{method, route}` for `/twilio/stream` and the default fields elsewhere. `server.ts:82` (`logger: true`) is unchanged. The plan lists this serializer under `app.ts` (section 9), but Q10 asks the owner about request-log changes for the route, so treat this as **needing confirmation under Q10**.
+3. **`VoiceGatewayDeps.logger` widened** to `boolean | { stream?, level? }` so tests can capture every line. `true` and `false` behave as before apart from the serializer above.
+4. **Signature header shape check.** The header must be exactly 28 base64 characters (`^[A-Za-z0-9+/]{27}=$`, a SHA-1 digest); anything else is `malformed`. This is stricter than the plan's "empty or over 64 characters" and also catches the joined `"<sig>, <sig>"` value, a SHA-256 value, and junk. Same outcome as the plan, one rule.
+5. **`PUBLIC_STREAM_URL` is validated by one strict pattern** (`^wss://[A-Za-z0-9.-]+/twilio/stream$` after stripping trailing slashes), so an explicit port (including `:443`), userinfo, query, fragment, any other path, or a host with unusual characters is refused at startup.
+6. **No budget-reservation spy.** The gateway session has no budget or cost-reservation call (`grep` of `session.ts`: none). The rejection tests instead spy on every store method (a counting Proxy), `live.connect`, session construction (module mock), the emergency escalator, and the 10 s start timer; all must be zero.
+7. **Verdict log shape** (plan left it open): `{ reqId, mode, verdict: 'accepted:<label>' | 'rejected:<reason>', tokenSlot?, diagnostic?, hostMatchesConfigured }`. A refused session start logs `reason: 'admission_refused'` or `'slot_refused'`.
+8. **`dial.mjs` entry-point arguments.** Added optional `apiBaseUrl` (default `https://api.twilio.com`), `twiml` (phase 1 minimal takes exactly one of `url` or `twiml`), `statusCallbackEvents`, `timeoutMs`. They return `{ ok, status, json }` (fetch paths) or the `placeCall` result. The scripts will need small adaptations when wired (Q13).
+9. `npm ci` was run in the new worktree to install dependencies from the lockfile (no dependency changed).
+
+## Not done, on purpose
+
+- The three phase scripts are **not modified or wired**, and the source-scan tripwire is not added (Q13).
+- `test-phases/README.md` and `phase1.env.example` do not yet document `TEST_DESTINATION_ALLOWLIST` (outside the declared file ownership; do it with the wiring).
+- Nothing in `infra/`: the deploy scripts do not yet pass `STREAM_SIGNATURE_MODE`, `PUBLIC_STREAM_URL`, `TWILIO_AUTH_TOKEN`, `STREAM_SIGNATURE_FORMS` to the gateway. **A deployed gateway built from this branch will refuse to start on Cloud Run** (`K_SERVICE` set and mode unset) until the scripts are changed. That is the intended fail-safe, but it means the scripts must land before any deploy.
+- ADR 0009 stays Proposed; AGENTS.md untouched.
+
+## Could not verify
+
+- Behaviour against real Twilio: the signed URL form, what Twilio does after a refused upgrade, whether it sends the settings header. Mocked signing shares the function with the code; the published vector (R8) is the independent check.
+- `injectWS`/real-socket behaviour was run only with the installed `@fastify/websocket` 11.3.1 and `ws` 8.22.0.
+- Independent review (AGENTS.md section 6) has not happened.
+
+## Open owner questions
+
+- **Q10:** may the stream route's request log be reduced to method and route name (done in `app.ts`, see deviation 2), and is the platform-log policy in plan 4.1 accepted?
+- **Q13:** approve moving the four dial invocations in the phase scripts into `test-phases/lib/dial.mjs` (library and tests are ready; the scripts are untouched).
+
+## Resume
+
+1. Read `AGENTS.md`, this file, then `git log` and `git status` on `t3/phase3e-ws-signature-impl`.
+2. `npm ci && npm run check && npm run build`.
+3. Next steps, each needing approval: independent review of the diff (`git diff a6764a6`); Q10 and Q13 answers; then the deploy-script changes (plan 3.7 gates, section 9 `infra/` rows) and wiring of the phase scripts. No deploy, probe or call without the plan's section 7 approvals.
