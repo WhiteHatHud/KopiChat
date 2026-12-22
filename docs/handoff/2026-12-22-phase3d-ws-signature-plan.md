@@ -9,7 +9,11 @@
 
 - New [docs/verification/twilio-ws-signature-plan.md](../verification/twilio-ws-signature-plan.md): documentation findings, design, modes, emergency analysis, tests, rollout, destination allowlist, files, risks, estimate, acceptance criteria, open questions.
 - New draft [ADR 0009](../adr/0009-twilio-media-stream-signature-verification.md), Status: Proposed.
-- One link each from README "What To Do Next" step 0 and provider plan Phase E.
+- (Revision 2 rewrote sections 0, 3.1 to 3.7, 4 to 10, 12 to 14.) One link each from README "What To Do Next" step 0 and provider plan Phase E.
+
+## Revision 2 (after Sol's review of `4adbb6f`)
+
+The plan and ADR 0009 were revised: no deployed `report` or unsigned phase (fail-closed discovery with an approved candidate set and diagnostics); deployment readiness checks D1 to D8 over both deploy scripts; conditional outage and emergency statements; coordinated token cutover; whole-path logging policy; stronger tests (spies, Host independence, duplicate headers, same-attempt replay, first-bind, legacy, logging, cutover); allowlist guard kept inside `test-phases` with dial-boundary tests; twilio-node R6 corrected. ADR 0009 stays Proposed. ADR 0006 supersede note and the `AGENTS.md` table entry are follow-ups **on acceptance**. Open questions are renumbered in plan section 14 (Q1 to Q10).
 
 ## Key findings (details and URLs in the plan, section 1)
 
