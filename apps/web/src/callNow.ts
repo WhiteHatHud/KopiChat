@@ -120,6 +120,15 @@ const NOT_PLACED: Record<string, string> = {
   not_placed: 'The call did not start within a few minutes. You can ask again.',
 };
 
+/** The recorded state of the dialled alert calls. A press of 1 is a keypress, never a confirmed join. */
+function alertCounts(dialled: readonly NonNullable<CallProgress['emergencyLegs']>[number][]): string {
+  const n = dialled.length;
+  const pressed = dialled.filter((leg) => leg.acknowledged).length;
+  const answered = dialled.filter((leg) => leg.answered || leg.acknowledged).length;
+  const presses = pressed === 0 ? 'No press of 1 has been recorded.' : pressed === 1 ? '1 press of 1 has been recorded.' : `${pressed} presses of 1 have been recorded.`;
+  return `So far, ${answered} of ${n} alert ${n === 1 ? 'call' : 'calls'} ${answered === 1 ? 'was' : 'were'} answered. ${presses}`;
+}
+
 /** What the button says about the call, in a sentence AAC staff can act on. */
 export function formatManualCallStatus(p: CallProgress, name: string): string {
   switch (p.status) {
@@ -132,11 +141,12 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
       if (p.endedBy === 'emergency') {
         if (p.emergencyNobodyRung) return `${name} may need help now. KopiChat could not reach any care contact automatically; open the case.`;
         const legs = p.emergencyLegs;
-        if (legs?.length && legs.every((leg) => leg.settled) && !legs.some((leg) => leg.answered || leg.acknowledged)) {
-          // Every alert call has ended and nobody picked up: the senior is still waiting, and nothing is on its way.
-          return legs.some((leg) => leg.placed)
-            ? `${name} may need help now. KopiChat’s alert calls were not answered; open the case.`
-            : `${name} may need help now. KopiChat could not reach any care contact automatically; open the case.`;
+        if (legs?.length && legs.every((leg) => leg.settled)) {
+          // Every alert call has ended, so nothing more is on its way: say what was recorded, never that someone is being alerted.
+          const dialled = legs.filter((leg) => leg.placed);
+          if (!dialled.length) return `${name} may need help now. KopiChat could not reach any care contact automatically; open the case.`;
+          if (!dialled.some((leg) => leg.answered || leg.acknowledged)) return `${name} may need help now. KopiChat’s alert calls were not answered; open the case.`;
+          return `${name} may need help now. ${alertCounts(dialled)}`;
         }
         return `${name} may need help now. KopiChat is alerting care contacts to join the call.`;
       }
@@ -154,12 +164,7 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
         const dialled = p.emergencyLegs?.filter((leg) => leg.placed) ?? [];
         if (!dialled.length) return 'KopiChat treated this call as an emergency. Open the case for alert details.';
         const who = [dialled.some((l) => l.role === 'staff') && 'care staff', dialled.some((l) => l.role === 'family') && 'next-of-kin'].filter(Boolean).join(' and ');
-        const n = dialled.length;
-        // Picking up and pressing 1 are different facts, and a press is a keypress, never a confirmed join.
-        const pressed = dialled.filter((leg) => leg.acknowledged).length;
-        const answered = dialled.filter((leg) => leg.answered || leg.acknowledged).length;
-        const presses = pressed === 0 ? 'No press of 1 has been recorded.' : pressed === 1 ? '1 press of 1 has been recorded.' : `${pressed} presses of 1 have been recorded.`;
-        return `KopiChat treated this call as an emergency and dialled ${who}. So far, ${answered} of ${n} alert ${n === 1 ? 'call' : 'calls'} ${answered === 1 ? 'was' : 'were'} answered. ${presses}`;
+        return `KopiChat treated this call as an emergency and dialled ${who}. ${alertCounts(dialled)}`;
       }
       if (p.endedBy === 'gateway_error' || p.endedBy === 'stream_dropped') return 'The call dropped because of a technical problem on our side.';
       if (p.endedBy === 'silent_after_greeting' || p.endedBy === 'stopped_responding') {

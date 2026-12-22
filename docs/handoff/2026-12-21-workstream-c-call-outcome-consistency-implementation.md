@@ -149,3 +149,10 @@ This round supersedes the round 3 polling description (G1): the 20-error stop (`
 ### Failing-first (round 4)
 
 `callNow.ts` and `CallNowButton.tsx` restored to `d080714`: 8 of 47 failed in `callNow.test.ts` and `callOutcome.test.ts` (39 passed): the two H3 texts, backoff delays, never-give-up, and the four `runPollStep` tests (records the answer, none after the window at token time, none after cleanup, token/request errors counted). Passing on `d080714` (characterisation, or equal by chance): the H3 "keeps alerting text" cases, the follow window unchanged by errors, the window-start test (`delayMs` is undefined on both sides there), and the H4 family assertions.
+
+## Review round 5
+
+- **J1.** While the senior's call is in progress and every recorded leg has settled, the banner never says "alerting care contacts". None dialled: "could not reach any care contact automatically; open the case." Dialled, none answered: "KopiChat’s alert calls were not answered; open the case." Some answered: "{name} may need help now. So far, 1 of 1 alert call was answered. No press of 1 has been recorded." (or "1 press of 1 has been recorded."), using the same `alertCounts` helper as the completed text. No join is claimed. "Alerting" stays only while a leg is unsettled, or legs are unknown or empty without `emergencyNobodyRung`.
+- **J2.** Request ownership and the follow deadline are scoped to one mounted effect (`CallNowButton`). A remount, for example reopening the panel, starts a fresh window and can overlap at most one in-flight GET from the previous mount, whose result is discarded. This is accepted as a bounded, harmless duplicate read; no code change.
+
+Failing-first: with `callNow.ts` restored to `27f9a48`, the new "reports the recorded outcome" test fails (the old text was "alerting care contacts"); the other tests in that file pass.

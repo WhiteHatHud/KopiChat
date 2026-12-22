@@ -144,10 +144,17 @@ describe('following a call staff asked for', () => {
       expect(live([l({ placed: false, outcome: null })])).toBe('Auntie Mei may need help now. KopiChat could not reach any care contact automatically; open the case.');
     });
 
-    it('keeps the alerting text while a leg is unsettled, one was answered, or legs are unknown', () => {
+    it('reports the recorded outcome, not "alerting", once every leg has settled and some were answered', () => {
+      expect(live([l({ outcome: 'completed', answered: true })])).toBe('Auntie Mei may need help now. So far, 1 of 1 alert call was answered. No press of 1 has been recorded.');
+      expect(live([l({ outcome: 'completed', answered: true, acknowledged: true }), l({ role: 'family' })])).toBe(
+        'Auntie Mei may need help now. So far, 1 of 2 alert calls was answered. 1 press of 1 has been recorded.',
+      );
+      expect(live([l({ outcome: 'completed', answered: true, acknowledged: true })])).not.toMatch(/alerting|joined/);
+    });
+
+    it('keeps the alerting text while a leg is unsettled, or legs are unknown', () => {
       expect(live([l({}), l({ role: 'family', outcome: 'ringing', settled: false })])).toBe(alerting);
       expect(live([l({ outcome: 'answered', answered: true, settled: false })])).toBe(alerting);
-      expect(live([l({ outcome: 'completed', answered: true })])).toBe(alerting);
       expect(live(undefined)).toBe(alerting);
       expect(live([])).toBe(alerting);
     });
