@@ -47,3 +47,5 @@ Owner approves the plan (AGENTS.md section 2) and answers the questions. Indepen
 ## Resume
 
 Read `AGENTS.md`, this file, the plan, then `git log --oneline -3` and `git status`.
+
+Third review round: A4 redesigned (Account SID and token fetch plus an account-scoped key inventory read; Standard keys cannot read Accounts or Keys); rotation drill split into E7R with its own two-call approval and budget; drill queue control sets `max-attempts 1` and `max-retry-duration 0s`; the four dial branches move into exported entry points tested directly. Questions Q2, Q11, Q12, Q13 changed; Q14 added.
