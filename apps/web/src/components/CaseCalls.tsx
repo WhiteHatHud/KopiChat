@@ -10,6 +10,7 @@ import {
 } from '../format';
 import { formatStaffTagMeta, WELLBEING_DOMAINS } from '../glance';
 import { DEFAULT_TIME_ZONE, getDateLocale } from '../i18n';
+import { callRowChip } from '../callRow';
 import { resolveDomainLevel, type Severity } from '../signals';
 import type { CaseDetail, DomainState } from '../types';
 import { IndicatorMark, SeverityChip, SignalsLegend } from './Signals';
@@ -21,8 +22,6 @@ type Resident = Pick<CaseDetail['resident'], 'id' | 'name'>;
 
 /** A week of calls is enough to compare with; the rest are a click away. */
 const SHOWN = 7;
-
-const CALL_SEVERITY: Record<string, Severity> = { completed: 'good', no_answer: 'soon', failed: 'system' };
 
 /** The colors a life area can take, for the legend under the calls. */
 const DOMAIN_LEVELS: readonly Severity[] = ['good', 'soon', 'today', 'none'];
@@ -118,7 +117,7 @@ function CallTranscript({ call, resident }: { call: Call; resident: Resident }) 
 }
 
 function CallRow({ call, now, quoted, resident }: { call: Call; now: Date; quoted: boolean; resident: Resident }) {
-  const severity = CALL_SEVERITY[call.status] ?? 'none';
+  const chip = callRowChip(call);
   const line = oneLine(call);
   const tags = call.wellbeing?.tags ?? [];
   const expired = isMediaExpired(call.media, now);
@@ -131,7 +130,7 @@ function CallRow({ call, now, quoted, resident }: { call: Call; now: Date; quote
         <span className="case-call-when">
           <strong>{formatCallDay(call.startedAt, now)}</strong> <span className="meta">{callTime(call.startedAt)}</span>
         </span>
-        <SeverityChip spoken={false} severity={severity} label={formatCallStatus(call.status)} />
+        <SeverityChip spoken={false} severity={chip.severity} label={chip.label} />
         {call.wellbeing ? <CaseDomainDots domains={call.wellbeing.domains} /> : <span className="case-dots" aria-hidden="true" />}
         <span className="case-call-line">
           {expired && <span className="case-call-flag">Media expired · </span>}
