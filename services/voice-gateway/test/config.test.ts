@@ -43,6 +43,7 @@ describe('readGatewayConfig', () => {
       maxConversationSec: 480,
       silence: { promptSec: 5, prompts: 3, intervalsSec: [2.5, 4, 5] },
       gateway: { transientFailures: 3, cooldownMs: 900_000, probeStaleMs: 3_600_000 },
+      streamSignature: { mode: 'off', tokens: {}, forms: [] },
     });
   });
 

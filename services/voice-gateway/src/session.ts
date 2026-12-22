@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   AcuteSymptomWatcher,
   categorizeVoiceError,
@@ -75,6 +75,11 @@ export interface VoiceSessionDeps {
   /** Without it the analysis worker's sweep picks the call up. */
   analysis?: AnalysisRequester;
   log: Logger;
+  /**
+   * Server-generated id of this connection. Until admission the `start` fields are client-supplied,
+   * not ids, so a refusal is logged by this id only. Generated here when the caller gives none.
+   */
+  reqId?: string;
   config: {
     maxConversationSec: number;
     silence: { promptSec: number; prompts: number; intervalsSec?: number[] };
@@ -178,6 +183,7 @@ const tidy = (s: string) => s.replace(/\s+/g, ' ').trim();
  */
 export class VoiceCallSession {
   private state: State = 'waiting';
+  private readonly reqId: string;
   private readonly t: VoiceSessionTiming;
   private ids?: { residentId: string; callId: string };
   private resident?: Resident;
@@ -278,6 +284,7 @@ export class VoiceCallSession {
     private readonly socket: MediaStreamSocket,
   ) {
     this.t = { ...DEFAULT_TIMING, ...deps.timing };
+    this.reqId = deps.reqId ?? randomUUID();
   }
 
   get currentState(): State {
@@ -340,7 +347,7 @@ export class VoiceCallSession {
       !callSid ||
       (call.providerCallId && call.providerCallId !== callSid)
     ) {
-      this.deps.log.warn({ residentId, callId }, 'rejected media stream');
+      this.deps.log.warn({ reqId: this.reqId, reason: 'admission_refused' }, 'rejected media stream');
       this.state = 'done';
       this.socket.close();
       return;
@@ -379,7 +386,7 @@ export class VoiceCallSession {
     });
     if (!admitted && this.state !== 'waiting') return;
     if (!admitted) {
-      this.deps.log.warn({ residentId, callId }, 'rejected media stream');
+      this.deps.log.warn({ reqId: this.reqId, reason: 'slot_refused' }, 'rejected media stream');
       this.state = 'done';
       this.socket.close();
       return;
