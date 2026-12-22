@@ -15,6 +15,10 @@
 
 The plan and ADR 0009 were revised: no deployed `report` or unsigned phase (fail-closed discovery with an approved candidate set and diagnostics); deployment readiness checks D1 to D8 over both deploy scripts; conditional outage and emergency statements; coordinated token cutover; whole-path logging policy; stronger tests (spies, Host independence, duplicate headers, same-attempt replay, first-bind, legacy, logging, cutover); allowlist guard kept inside `test-phases` with dial-boundary tests; twilio-node R6 corrected. ADR 0009 stays Proposed. ADR 0006 supersede note and the `AGENTS.md` table entry are follow-ups **on acceptance**. Open questions are renumbered in plan section 14 (Q1 to Q10).
 
+## Revision 3
+
+Second review round: readiness split into Gates A (pre-deploy), B (read-back), C (observation) with per-step applicability and an expected-fail drill; mandatory production confirmation call; A4 account check without printing secrets; token recovery split at promotion; drill queue `max-attempts 1`; dial-step refactor so all four dial paths are testable; T-L split; R17/R18 updated. Questions are Q1 to Q13 in plan section 14.
+
 ## Key findings (details and URLs in the plan, section 1)
 
 - Twilio documents `X-Twilio-Signature` on Media Streams handshakes (verified, not observed). The signed URL form is **not** documented (assumed, to observe). `<Stream url>` takes no query, so the signature is constant per URL and token.

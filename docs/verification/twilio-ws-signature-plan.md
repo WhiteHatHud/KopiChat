@@ -41,8 +41,8 @@ Fetched 2026-12-22 from official pages. Twilio pages are served with a modified 
 | R14 | HTTP Basic credentials in the `wss` URL | The security page describes Basic and Digest auth for TwiML URLs. It does not say whether `wss://user:pass@host/…` is honoured for `<Stream url>`. | security page | **Unknown.** Not relied on; listed under alternatives. |
 | R15 | Do Cloud Run revision tags stay reachable at zero traffic? | Yes, by design: a tagged revision is reachable at its own URL (for example `https://green---myservice-abcdef.a.run.app`) "without serving traffic", and the doc says to remove tags you no longer need. Rolling back is `update-traffic --to-revisions REVISION=100`; changing traffic does not drop in-flight requests. | <https://cloud.google.com/run/docs/rollouts-rollbacks-traffic-migration> | **Verified.** So "zero traffic" is not "unreachable": teardown must verify every public URL (section 7.3). |
 | R16 | gcloud list and dict flags | A comma separates items; to put commas inside values use an alternate delimiter such as `^:^`. `--set-env-vars` is a dict-type flag. | <https://cloud.google.com/sdk/gcloud/reference/topic/escaping> | **Verified.** The forms list must not use commas, or the script must use an alternate delimiter (section 3.1). |
-| R17 | Cloud Run automatic request logs | Platform request logs are written by Cloud Run, outside the application, and are **assumed** to include the request URL (host and query) even for rejected requests. Not read by me; raised by the reviewer. | reviewer note; <https://cloud.google.com/run/docs/logging> | **Assumed.** Handled by policy in section 4.1. |
-| R18 | Secondary Auth Token and subaccounts | The security page says to keep using the primary token "until the secondary one has been promoted". It says nothing about a subaccount having its own token or about demoting a promoted token. | security page | Subaccount token and demotion: **assumed, confirm in Twilio docs before use** (section 7.2). |
+| R17 | Cloud Run automatic request logs | Platform request logs are written by Cloud Run, outside the application. Cloud Logging's `HttpRequest` fields include `requestUrl`, which holds the host, path and query. Which fields appear for a **rejected upgrade** specifically is not documented. | <https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#HttpRequest>, <https://cloud.google.com/run/docs/logging> (reviewer-verified) | `requestUrl` contents: **verified.** Fields on a rejected upgrade: **owner observation** (section 4.1). |
+| R18 | Secondary Auth Token, promotion, subaccounts | Promoting the secondary token "instantly and automatically removes your old existing primary Auth Token"; afterwards requests using the old token fail with 401 / error 20003. Twilio signs webhooks with the **primary** token, so code validating with the old token starts rejecting valid requests after promotion. API keys are not affected by token rotation for REST requests. The page says nothing about demoting. Subaccounts have unique Auth Tokens (reviewer-verified); how a subaccount's number signs webhooks is not documented. | <https://help.twilio.com/articles/223136027-Auth-Tokens-and-How-to-Change-Them> (read 2026-12-22) | Immediate removal and signing with the primary: **verified.** No demotion: **not documented, do not assume.** Subaccount signing behaviour: **owner observation.** |
 
 Side observation, not acted on here: the `stop` message doc says Twilio sends `stop` "when the Stream has stopped or the call has ended" and that for a bidirectional stream the stream stops "when the call ends or when your WebSocket server closes the connection". It still does not say that `stop` precedes the socket close on a hang-up, so ADR 0006's open question is unchanged.
 
@@ -62,7 +62,7 @@ Side observation, not acted on here: the `stop` message doc says Twilio sends `s
 
 | Name | Service | Meaning |
 | --- | --- | --- |
-| `STREAM_SIGNATURE_MODE` | gateway | `off` \| `report` \| `enforce`. Kept from the provider plan (section 5.2). Unset means `off`. **On Cloud Run (`K_SERVICE` set; assumed to be set by the platform, confirm) only `enforce` is accepted**: `off` and `report` make startup fail. They exist for local runs and tests, which set the mode explicitly. |
+| `STREAM_SIGNATURE_MODE` | gateway | `off` \| `report` \| `enforce`. Kept from the provider plan (section 5.2). Unset means `off`. **On Cloud Run (`K_SERVICE` set; **verified** by the Cloud Run container contract, <https://cloud.google.com/run/docs/container-contract>, per the reviewer) only `enforce` is accepted**: `off` and `report` make startup fail. They exist for local runs and tests, which set the mode explicitly. |
 | `PUBLIC_STREAM_URL` | gateway | The exact URL telephony renders in `<Stream url>`: `wss://<host>/twilio/stream`. Kept from the provider plan. Must be `wss:`, path exactly `/twilio/stream`, no userinfo, no query, no fragment, default port only; trailing slashes stripped exactly as telephony does (`config.ts:72`). |
 | `TWILIO_AUTH_TOKEN` | gateway | The **same name** telephony already uses (`config.ts:91`), mounted from Secret Manager at a **pinned secret version**, never `:latest` (section 7.2). |
 | `TWILIO_AUTH_TOKEN_NEXT` | gateway | Optional. The secondary token during a rotation (R9), also pinned. |
@@ -124,22 +124,41 @@ Why not add the `twilio` package: it is not a dependency today, its `validateReq
 
 If `X-Twilio-Webhooks-Signature-Settings` is present (R7) the algorithm or key is not the Auth-Token SHA-1 we implement. Treat it as a mismatch with label `settings_header`; `report` logs it, `enforce` rejects. Do not guess an algorithm. This fails closed and shows up in E4 as an observation.
 
-### 3.7 Deployment readiness checks (before any traffic, any scheduler job, any call)
+### 3.7 Deployment readiness gates
 
-Both deploy paths are in scope: `infra/deploy-voice-gateway.sh` and `infra/deploy-telephony.sh`. **Read-only for now; never run.** Each needs the changes below, reviewed by reading, and a pre-flight that fails closed. A passing startup and `/health` is not readiness.
+Both deploy paths are in scope: `infra/deploy-voice-gateway.sh` and `infra/deploy-telephony.sh`. **Read-only for now; never run.** A passing startup and `/health` is not readiness. The checks are split into three gates by **when they can be evaluated**, because some need a deployed revision and some need an observation.
+
+**Gate A: pre-deploy preflight** (offline reading, or one read-only account check; must pass before a deploy is approved)
 
 | # | Check | How |
 | --- | --- | --- |
-| D1 | The mode is the approved one | The script refuses an unset mode; after deploy, a read-back of the service shows the mode, the forms and the pinned secret version equal the approved values, and `FORCE_LIVE_DROP` unset |
-| D2 | The path is exactly `/twilio/stream` | The script parses `PUBLIC_STREAM_URL` and `VOICE_STREAM_URL`, and fails unless the scheme is `wss`, the path is exactly `/twilio/stream`, and there is no query, fragment, userinfo or port |
-| D3 | The URL is the target gateway's | Gateway `PUBLIC_STREAM_URL` host equals the deployed gateway service URL; telephony `VOICE_STREAM_URL` equals it **byte for byte**, whichever script set it (`deploy-voice-gateway.sh:116`, `deploy-telephony.sh:85`). A mismatch makes every real signature fail |
-| D4 | Endpoint and Twilio account line up | Gateway and telephony mount the **same secret name at the same pinned version** for the token (so one Twilio account signs for both), and for the verification project that secret is the isolated subaccount's token. No secret value is read or printed; the check compares resource names and versions only |
-| D5 | The observed form is valid for the target configuration | An offline helper takes the recorded observed label and the target config values, builds the signed string and asserts the label is in `STREAM_SIGNATURE_FORMS` and the path matches. It proves consistency of config with the observation, not Twilio's behaviour |
-| D6 | No scheduled traffic until a real call in the target environment matched | Cloud Scheduler jobs for the target stay paused (provider plan G7) until the owner has seen an `accepted:<label>` line from an approved real call in that same environment |
-| D7 | Forms parsing survives deployment | `+` separates labels (R16). A script-level test renders the env string for 1, 2 and 8 labels and asserts no value contains a comma and that the rendered `--set-env-vars` splits into the expected keys. If an alternate delimiter such as `^@^` is used instead, the same test covers it. No `gcloud` call is made |
-| D8 | Tags and URLs | No revision tags remain, and every public URL for the service is enumerated and accounted for (section 7.3) |
+| A1 | Mode, forms and secret versions are the approved ones | The script refuses an unset mode; the rendered deploy command shows `enforce`, the approved forms and **pinned** secret versions, and no `FORCE_LIVE_DROP` |
+| A2 | Path is exactly `/twilio/stream` | The script parses `PUBLIC_STREAM_URL` and `VOICE_STREAM_URL`; it fails unless scheme `wss`, path exactly `/twilio/stream`, no query, fragment, userinfo or port |
+| A3 | One URL definition | Gateway `PUBLIC_STREAM_URL` and telephony `VOICE_STREAM_URL` render **byte for byte** equal from the shared definition used by both scripts (`deploy-voice-gateway.sh:116`, `deploy-telephony.sh:85`) |
+| A4 | The signing secret belongs to the same Twilio account as the Account SID and dialling credentials | See "How A4 is checked" below |
+| A5 | Forms parsing survives deployment | `+` separates labels (R16). A script-level test renders the env string for 1, 2 and 8 labels, asserts no value contains a comma and that `--set-env-vars` splits into the expected keys (or covers the `^@^` alternate delimiter). No `gcloud` call |
 
-The checklist D1 to D8 is in the PR description for S1; the scripts are never run by this plan.
+**How A4 is checked without printing secrets.** Mounting the same secret name at the same pinned version in both services proves only that both mount the **same value**, not that the value is the right account's. The check is a read-only Twilio REST call the owner runs on their own shell (it uses real credentials, so it **REQUIRES SEPARATE OWNER APPROVAL**; the exact endpoint behaviour is **assumed**, confirm in Twilio's API reference first): fetch the account resource for `TWILIO_ACCOUNT_SID` twice, once authenticated with the account SID and the pinned auth token, once with the API key SID and secret telephony dials with. Both must return HTTP 200; a 401 means the credential does not belong to that account. The credentials are read from Secret Manager into a protected temporary curl config on stdin or a mode-600 file (never argv, never the process list), the response body is discarded, and **only the two HTTP status codes are printed**. The script deletes the temporary file and records nothing else.
+
+**Gate B: post-deploy read-back** (after the revision exists, before any call, any scheduler job or any traffic beyond the health check)
+
+| # | Check | How |
+| --- | --- | --- |
+| B1 | The deployed values are the approved ones | Read back the service: mode `enforce`, forms, pinned secret versions equal the approved values; `FORCE_LIVE_DROP` unset |
+| B2 | The URL agreement holds as deployed | Read back both services: gateway `PUBLIC_STREAM_URL` host equals the deployed gateway service URL, telephony `VOICE_STREAM_URL` equals it byte for byte, whichever script set it last |
+| B3 | Traffic, tags and URLs | The serving revision is the intended one; no stray revision tags; every public URL is enumerated and accounted for (section 7.3) |
+| B4 | The drill queue limit, when a drill is planned | `gcloud tasks queues describe` read-back shows max attempts 1 on the isolated call queue (section 4.2) |
+
+**Gate C: post-observation readiness** (after an owner-approved real call has been observed)
+
+| # | Check | How |
+| --- | --- | --- |
+| C1 | The observed form is valid for the target configuration | An offline helper takes the recorded observed label and the target config values, builds the signed string and asserts the label is in `STREAM_SIGNATURE_FORMS` and the path matches. It proves config consistency with the observation, not Twilio's behaviour |
+| C2 | **Confirmation call on the exact target configuration, mandatory before scheduled traffic** | An owner-approved real call (staff "Call now" to a registered test phone) against the exact configuration that will serve scheduled traffic, showing `accepted:<label>`. Cloud Scheduler jobs for the target stay paused (provider plan G7) until this passes. This is **required, not optional**, in the isolated project and again in production |
+
+**Which gates apply at each rollout step** is in the section 7 table. Gate A is the only gate that can precede E2; B needs the E2 revision; C needs E3/E4. **E6(c) is an expected-fail drill**: its configuration deliberately excludes the observed label, so C1 is expected to fail and the drill's approval says so; A, B1 to B4 still must pass for it.
+
+The checklist is in the PR description for S1; the scripts are never run by this plan.
 
 ## 4. Modes and their interaction with ADR 0008 and emergencies
 
@@ -171,7 +190,7 @@ So, **if** Twilio continues, a mis-set `enforce` costs per resident per day up t
 
 **Rollback decisions use a signal tied to known Twilio calls, not an aggregate count.** An aggregate `stream_upgrade_rejected` count cannot tell an operator whether legitimate calls are failing, because probes and scanners also produce it. The decision signal is per known call: for a call the owner placed, the call record (`connection.attempts` increased while `streams` and `connection.admittedId` did not, `failure.code`) and Twilio's own call status and error for that call (Console, call SID last four characters; a 31920 on that call). The aggregate count is context only.
 
-**The rejection drill is one staff "Call now"**, to a registered test phone in the demo organisation, with `MAX_CONVERSATION_SEC` at its minimum. **Automatic retries are excluded from its approval and its budget**: a staff-requested call has no check-in retry (`bridge.ts:198`), the daily scheduler for the demo organisation is off (ADR 0005 `demo_scheduled_off`), and the Cloud Tasks placement retries for a provider error (`PLACEMENT_RETRIES`, `calls.ts`) are not part of the approved scope; if a second call appears the run stops (section 7 stop conditions).
+**The rejection drill is one staff "Call now"**, to a registered test phone in the demo organisation, with `MAX_CONVERSATION_SEC` at its minimum. **Automatic retries are excluded from its approval and its budget, and prevented, not merely watched.** A staff-requested call has no check-in retry (`bridge.ts:198`) and the demo organisation has no daily schedule (ADR 0005 `demo_scheduled_off`). But a **retryable placement failure** returns `retry_later` (`calls.ts:552`) and the route answers HTTP 503 (`app.ts:124-129`, the `PLACE_CALL_PATH` handler maps `retry_later` to 503), so Cloud Tasks redelivers the placement and Twilio may be asked to dial again; the queue allows 10 attempts (`deploy-telephony.sh:66-67`) on top of the code's `PLACEMENT_RETRIES` of 3 (`calls.ts:65`). For the isolated drill the preventive control is **Cloud Tasks queue `--max-attempts 1` on the isolated project's call queue** for the duration of the drill (read-back B4, restored afterwards, each queue change its own approval). "Stop when a second call appears" stays only as a secondary stop condition. **Future implementation item:** `deploy-telephony.sh` takes an explicit `CALL_QUEUE_MAX_ATTEMPTS` (proposed name; default stays 10) so the isolated queue limit is set and read back by the script, not by a hand edit; no code change to `PLACEMENT_RETRIES` is needed for the drill.
 
 ### 4.3 Emergencies (analysed, conditional)
 
@@ -243,9 +262,9 @@ Confirm each new test **fails first** (AGENTS.md section 5).
 - `report` with no header, wrong header, malformed header, `bad_target` and a throwing verifier: the upgrade succeeds, admission proceeds normally, the verdict line carries `reqId` and the label;
 - `off` produces no verdict log.
 
-**Logging (T-L)**
-- a capturing logger records **everything** the gateway and Fastify emit (including request logs). Send a request target with `?token=SECRET_Q&callSid=CA_SECRET_Q`, an `X-Twilio-Signature` of `SIG_SECRET`, and `start` fields with synthetic `residentId`, `callId`, `attemptId` and `streamToken` values (`SECRET_RES`, `SECRET_CALL`, `SECRET_ATT`, `SECRET_TOK`). Assert none of those strings, the configured URL, the host or a phone number appears in any line;
-- before admission, lines carry only `reqId`, a label and a reason; after a successful admission the line may carry the now-bound ids; a rejected admission logs `reqId` and the reason, not the client-supplied ids (changes `session.ts:343`, `:382`).
+**Logging (T-L)**, a capturing logger records everything the gateway and Fastify emit (including request logs). Two separate cases:
+- **T-L1, rejected request target:** in `enforce`, send a request target `?token=SECRET_Q&callSid=CA_SECRET_Q` (wrong or missing signature, `X-Twilio-Signature: SIG_SECRET`). Assert it is refused and that none of `SECRET_Q`, `CA_SECRET_Q`, `SIG_SECRET`, the configured URL, the host or a phone number appears in any line; the lines carry only `reqId`, a label and a reason.
+- **T-L2, `start` after a successful upgrade:** with a valid signature, send a `start` carrying synthetic `residentId`, `callId`, `attemptId`, `streamToken` values (`SECRET_RES`, `SECRET_CALL`, `SECRET_ATT`, `SECRET_TOK`) and a `callSid`. (i) When admission is **refused** (wrong token or attempt), assert no client-supplied value appears, only `reqId` and the reason (this changes `session.ts:343`, `:382`). (ii) When admission **succeeds**, ids that are now bound to a stored call may appear; `streamToken`, `callSid` and all `customParameters` values still must not.
 
 **Token cutover (T-K)**
 - with primary and next configured, signatures from both are accepted; after the cutover configuration (the new token as primary, the old removed), a header signed with the **old** token is rejected, and so is a header signed with the previous primary when it is neither primary nor next.
@@ -254,7 +273,7 @@ Confirm each new test **fails first** (AGENTS.md section 5).
 - a call with `emergency` set and a never-admitted attempt: after-stream returns the conference (add only if not already pinned); proves repo logic only;
 - a never-admitted attempt, no emergency, below the cap reserves the next attempt; at the cap, apology and one retry task for a daily check-in and none for a staff call (`connectionAttempts.test.ts:40`; confirm coverage).
 
-**Deploy scripts (T-D)**: there is no harness for `infra/*.sh`. Add a pure shell-rendering test (no `gcloud`) per section 3.7 D2, D3 and D7 where the render functions can be exercised, and review the rest against D1 to D8 by reading.
+**Deploy scripts (T-D)**: there is no harness for `infra/*.sh`. Add a pure shell-rendering test (no `gcloud`) per section 3.7 A2, A3 and A5 where the render functions can be exercised, and review the rest against Gates A to C by reading.
 
 ## 7. Rollout (fail-closed from the first public byte)
 
@@ -263,20 +282,20 @@ Confirm each new test **fails first** (AGENTS.md section 5).
 | Step | What | Approval |
 | --- | --- | --- |
 | S0 | Implement section 9 test-first on a branch; `npm run check`, `npm run build`, independent review (AGENTS.md section 6, provider plan G10). No provider touched. | Plan approval (AGENTS.md section 2); review |
-| S1 | Read the changed `deploy-voice-gateway.sh` and `deploy-telephony.sh` against checklist D1 to D8. Do not run them. | Reviewer |
+| S1 | Read the changed `deploy-voice-gateway.sh` and `deploy-telephony.sh` against Gates A to C (section 3.7). Do not run them. | Reviewer |
 | E1 | **Approve the candidate set.** The owner names the bounded forms to try first (suggested: `wss` and `wss_slash`; the `https` and `:443` forms only by a further approval). No deploy. | **REQUIRES SEPARATE OWNER APPROVAL** (the list) |
-| E2 | Deploy the isolated gateway revision with `STREAM_SIGNATURE_MODE=enforce` and the approved forms, token pinned from the isolated Twilio account's secret, `--max-instances` low, `FORCE_LIVE_DROP` unset, and telephony pointed at it. The D1 to D8 pre-flight must pass first; scheduler jobs stay paused. Because this revision is already `enforce`, an unsigned upgrade is refused before any store read. | **REQUIRES SEPARATE OWNER APPROVAL** (deploy, secret mount at a pinned version, IAM grant, public endpoint) |
-| E3 | **One** staff "Call now" to a registered test phone in the demo organisation, `MAX_CONVERSATION_SEC` at its minimum (90 s, `config.ts` bounds 90 to 900). Retries are excluded from the approval and budget (section 4.2). | **REQUIRES SEPARATE OWNER APPROVAL.** Counts against the proposed USD 5 budget. Per-call cost is **not estimated here**; confirm against current price lists and the owner's caps. |
+| E2 | Deploy the isolated gateway revision with `STREAM_SIGNATURE_MODE=enforce` and the approved forms, token pinned from the isolated Twilio account's secret, `--max-instances` low, `FORCE_LIVE_DROP` unset, and telephony pointed at it. **Gate A must pass first** (A4 needs its own approval). Scheduler jobs stay paused. Because this revision is already `enforce`, an unsigned upgrade is refused before any store read. | **REQUIRES SEPARATE OWNER APPROVAL** (deploy, secret mount at a pinned version, IAM grant, public endpoint). **Then Gate B must pass before E3.** |
+| E3 | **One** staff "Call now" to a registered test phone in the demo organisation, `MAX_CONVERSATION_SEC` at its minimum (90 s, `config.ts` bounds 90 to 900). Gate B passed. Retries are excluded from the approval and budget and prevented by the queue limit if a drill is planned (section 4.2). | **REQUIRES SEPARATE OWNER APPROVAL.** Counts against the proposed USD 5 budget. Per-call cost is **not estimated here**; confirm against current price lists and the owner's caps. |
 | E4 | Read the evidence for that one call. If it connected, the log line `accepted:<label>` names the form Twilio signs. If it was refused, the refusal line's `diagnostic` lists which of the eight forms would have matched, and the call record shows attempts used without admission. Either way nothing unsigned was ever accepted. If no label matched even in the diagnostic, **do not widen blindly**: investigate (token or account mismatch, URL, docs) and treat any new set as a new E1. | Owner reads the result |
-| E5 | **Narrow** `STREAM_SIGNATURE_FORMS` to the one observed label (add its twin only if E4 showed it). This is a revision change. Re-run the pre-flight D5 against the new config. | **REQUIRES SEPARATE OWNER APPROVAL** (revision change) |
-| E6 | **Negative probes and the rejection drill, one approval each.** (a) one local `ws` client to the deployed isolated service with no header, then (b) a wrong header: both must be refused (403). (c) **C2 drill:** one staff "Call now" against a revision deliberately configured with a form set that excludes the observed label, to see what Twilio does after a refused upgrade (R11). Per-call evidence only (section 4.2); retries excluded. If (c) is not approved, C2 stays an assumption and the rollback path is the only protection. | **REQUIRES SEPARATE OWNER APPROVAL** for each of (a), (b), (c) |
-| E7 | One confirming real call on the narrowed config, and the cutover drill of section 7.2 in the isolated Twilio account. | **REQUIRES SEPARATE OWNER APPROVAL** (call; revision changes) |
+| E5 | **Narrow** `STREAM_SIGNATURE_FORMS` to the one observed label (add its twin only if E4 showed it). This is a revision change. This revision needs Gate A and Gate B again, then C1 against the observed label. | **REQUIRES SEPARATE OWNER APPROVAL** (revision change) |
+| E6 | **Negative probes and the rejection drill, one approval each.** (a) one local `ws` client to the deployed isolated service with no header, then (b) a wrong header: both must be refused (403). (c) **C2 drill (an expected-fail drill):** one staff "Call now" against a revision deliberately configured with a form set that excludes the observed label, to see what Twilio does after a refused upgrade (R11). Gate C1 is **expected to fail** for this configuration and the approval says so; Gates A and B (including B4, queue max attempts 1) must pass. Per-call evidence only (section 4.2); retries prevented, not just excluded. If (c) is not approved, C2 stays an assumption and the rollback path is the only protection. | **REQUIRES SEPARATE OWNER APPROVAL** for each of (a), (b), (c) |
+| E7 | One confirming real call on the narrowed config (Gate C1 and C2 pass), and the cutover drill of section 7.2 in the isolated Twilio account. | **REQUIRES SEPARATE OWNER APPROVAL** (call; revision changes) |
 | E8 | **Rollback drill** (section 7.3) before any production step. | **REQUIRES SEPARATE OWNER APPROVAL** |
-| E9 | Production: a separate decision (open question Q1), always `enforce`, with the observed form, pinned secrets, D1 to D8 passed, scheduler paused until a real call in production matched (D6), and a written rollback. | **REQUIRES SEPARATE OWNER APPROVAL** |
+| E9 | Production deploy, a separate decision, always `enforce`, with the observed form and pinned secrets. Gate A, then Gate B on the production revision, then **a mandatory approved confirmation call on the exact production configuration (Gate C2)**; scheduled traffic stays paused until it matched. Written rollback ready (section 7.3). | **REQUIRES SEPARATE OWNER APPROVAL** for the deploy, **separately** for the confirmation call, and separately for enabling scheduler jobs. |
 
-Real calls in this plan: E3, E6(c) if approved, E7, so at most three, each to registered test phones only. Local probes place no call but touch a deployed service, so each needs its own approval.
+Real calls in this plan: E3, E6(c) if approved, E7, and the mandatory production confirmation call in E9, so at most four, each a staff "Call now" to a registered test phone, each counted against the budget. Local probes place no call but touch a deployed service, so each needs its own approval.
 
-**Stop conditions:** any unsigned upgrade accepted; a second call or a call to an unregistered number; a call (not the aggregate) that fails to connect after a narrowing or cutover (roll back at once); a signature, token or URL appearing in any application log (rotate the token, record only that it happened); spend above the approved limit; the owner says stop.
+**Stop conditions:** any unsigned upgrade accepted; a second call or a call to an unregistered number; a call (not the aggregate) that fails to connect after a narrowing or cutover (roll back or roll forward as section 7.2 and 7.3 say); a signature, token or URL appearing in any application log (rotate the token, record only that it happened); spend above the approved limit; the owner says stop.
 
 **Evidence to keep (provider plan section 7):** the matched label, counts, status codes, call-record fields, last four characters of ids. Never the signature, token, URL, host, number or call SID, and never platform request logs.
 
@@ -288,7 +307,7 @@ Must be true before **any** public gateway URL exists (record each):
 
 1. the signature code is merged, reviewed (S0) and the first deployed revision is `enforce` with an owner-approved forms list;
 2. the project is isolated non-production, with synthetic data, a demo organisation and a dedicated Twilio account or subaccount (G2, G3, section 7.2); no real resident, number or address;
-3. the token secret is pinned, scoped to the gateway's service account (section 7.2), and D1 to D8 passed;
+3. the token secret is pinned, scoped to the gateway's service account (section 7.2), and Gate A passed (Gate B follows the deploy, before any call);
 4. `--max-instances` is low, `FORCE_LIVE_DROP` is unset and checked, spend caps and budget alert are active (G6), scheduler jobs are paused;
 5. the local negative admission tests pass at the deployed commit (provider plan 5.4, item 4);
 6. a written rollback and teardown exist (section 7.3), and no production traffic points at it;
@@ -299,19 +318,21 @@ Must be true before **any** public gateway URL exists (record each):
 - **Pin, do not float.** Mount the token with an explicit version (`twilio-auth-token:<N>`), never `:latest`. With `:latest`, old and newly started Cloud Run instances can hold different values, and telephony validates against one token (`config.ts:91`). Telephony's current `:latest` (`deploy-telephony.sh:98`) is pinned in the same change.
 - **Scope access.** Grant the gateway's runtime service account `secretAccessor` on **that one secret**, not project-wide (the notifier script grants a secret-level binding, `deploy-notifier.sh:57`; read the scope before reuse).
 - **Isolated Twilio account.** Verification uses a dedicated account or subaccount, so a verification token never signs production traffic (R18: **assumed**, confirm in Twilio docs).
+- **Twilio's behaviour (R18, verified):** promoting the secondary **instantly removes the old primary**. After promotion requests with the old token fail (401, error 20003) and webhooks are signed with the new primary. Twilio's own advice is to update every application with the secondary token **before** promoting.
 - **Procedure (isolated account first, never production-first):**
-  1. Create the secondary token in Twilio; add it as a new secret version (R9).
-  2. Deploy the gateway with `TWILIO_AUTH_TOKEN`=old (pinned) and `TWILIO_AUTH_TOKEN_NEXT`=new (pinned). Telephony still uses old. Both signers still work.
-  3. **Telephony coordination is a precondition:** telephony accepts only one token, and Twilio signs webhooks with the primary until promotion. Before promotion telephony must be able to verify with both, or be redeployed with the new token in the same window. Until telephony supports two tokens (Q5), a production rotation is not planned. In the isolated account the owner accepts a short webhook gap.
-  4. Promote the secondary in Twilio. The gateway accepts the new token via `NEXT`.
-  5. Redeploy telephony with the new pinned version.
-  6. **Remove the old verifier key**: redeploy the gateway with the new token as primary and no `NEXT`, pinned. Test T-K: a header signed with the old token is rejected.
-  7. Disable the old secret version after the drain.
-- **Rollback:** keep the old version enabled until step 6 is confirmed by a real call; to roll back before step 6, redeploy with old as primary. Whether Twilio can demote a promoted token is **not documented here** (R18); do not assume it, and treat step 4 as one-way.
+  1. Check nothing else still uses the old primary (environment variables, Secret Manager consumers, scheduled jobs, CLI profiles; the REST dial path uses API keys, not the token, per `twilio.ts` and R18). Create the secondary token; add it as a new pinned secret version.
+  2. Deploy the gateway with `TWILIO_AUTH_TOKEN`=old (pinned) and `TWILIO_AUTH_TOKEN_NEXT`=new (pinned). Gate B, then a real call.
+  3. **Telephony precondition:** telephony verifies webhooks (status, **after-stream**, leg-status) with one token (`config.ts:91`). Before promotion it must verify with both (Q5), so it keeps working whichever token signs. Without that, a production rotation is not planned; in the isolated account the owner accepts a webhook gap.
+  4. **Point of no return: promote.** From this instant the old token is dead for Twilio.
+  5. Verify with one real call (Gate C1/C2 on the promoted state); watch for 401 / 20003 in the owner's own logs.
+  6. **Remove the old verifier key** from both services (new token as primary, no `NEXT`, pinned). Test T-K proves the old key is then rejected. Disable the old secret version after the drain.
+- **Recovery splits at promotion.**
+  - **Before promotion** (steps 1 to 3): the old token is still valid. Restore the previous configuration: redeploy the gateway with old as primary and no `NEXT`, and discard or delete the secondary. A previous revision is a valid rollback target.
+  - **After promotion** (steps 4 on): the old token no longer works anywhere, and Twilio does not document demotion. **Both services must keep the new token.** A previous revision qualifies as a rollback target **only if its credential configuration works with the promoted token** (that is, it references the new pinned version, or the new token as `NEXT`). A revision that pins the old version fails every signature and every webhook. If no such revision exists, **roll forward** by redeploying with the new token, or **withdraw the endpoint** (section 7.3). Do not shift traffic to an old-token revision.
 
 ### 7.3 Rollback, withdrawal and teardown
 
-- **Rollback means returning to a known-good secured revision.** Shift traffic to the previous `enforce` revision (`gcloud run services update-traffic SERVICE --to-revisions REVISION=100`, R15; **not run here**). Never roll back to an unsigned or `report` revision; none is ever deployed. The deploy script replaces the environment, so a hand edit is only a stopgap.
+- **Rollback means returning to a known-good secured revision** that is valid for the current token state (section 7.2: after a token promotion an old-token revision is not a rollback target). Shift traffic to the previous `enforce` revision (`gcloud run services update-traffic SERVICE --to-revisions REVISION=100`, R15; **not run here**). Never roll back to an unsigned or `report` revision; none is ever deployed. The deploy script replaces the environment, so a hand edit is only a stopgap.
 - **Or withdraw the endpoint.** Unset `VOICE_STREAM_URL` on telephony (it then plays the test message and bridges no stream, `twilio.ts` renders without `streamUrl`) and delete the gateway service. Each is a revision or deletion needing its own approval.
 - **Teardown is verified at every public URL.** Because a tagged revision stays reachable at zero traffic (R15), list every URL the service answers on: the service URL, **every revision tag URL**, and any custom domain. Remove tags (`update-traffic --remove-tags`), then confirm each URL no longer reaches a gateway (a 404 or no route) from the owner's shell. Record the list and the result. Rolling back never touches Firestore.
 
@@ -336,13 +357,17 @@ Phase 3 also puts `cfg.to` in the in-memory resident's `phone` (`:650`), but it 
 2. **`guardedDial` is the dial boundary.** The scripts call `guardedDial(config.to, allowlist, (checkedTo) => <the fetch or placeCall, using checkedTo>)`. The destination that was checked is, by construction, the one handed to the provider call. Each of the four sites uses it; the config-load check stays for early failure.
 3. **A new gitignored variable**, `TEST_DESTINATION_ALLOWLIST` (**proposed**, comma-separated E.164; it is read from the scripts' own env file, never through gcloud), documented in `test-phases/phase1.env.example` and `test-phases/README.md`.
 4. **State what it is.** The list is in the same gitignored file as `TEST_CALL_TO`, so it is **self-attested**: it catches a typo, a stale or copied number, not a deliberate choice. It does not read the registered destinations in Firestore and does not prove consent. **Registration and consent still require the owner's verification** (provider plan G3, G4; ADR 0005 `consentedAt`, `holder`).
-5. **Tests in a workspace that Vitest discovers.** `test-phases` is not a workspace, and Vitest includes only `packages/*/test`, `services/*/test` and `apps/*/test` (`vitest.config.ts:13`). The tests live in `services/telephony/test/testPhasesDestination.test.ts` and import `../../../test-phases/lib/destinationGuard.mjs`. Whether the typecheck accepts a `.mjs` import (a `.d.mts` sibling, or `allowJs`) must be confirmed by the first failing test; it is a stated implementation risk.
-6. **Behaviour tests at the dial boundary, preferred over a source scan.** With a mock `dial` function: allowed `to` calls `dial` once with exactly that `to`; refused `to` never calls `dial`; the value passed to `dial` is the checked one even if the caller mutates its variable afterwards; empty, undefined, whitespace-only and malformed lists refuse; a non-E.164 `to` refuses. Plus a **mocked fetch/placeCall test** that drives the same wrapper with the exact shapes of the three scripts (`URLSearchParams` `To`, and `placeCall({to})`). A **source scan** (each script imports the guard and each `Calls.json` or `placeCall` call is inside a `guardedDial` callback) stays only as a secondary tripwire, since a scan alone can pass when the guard sits in a different branch from the dial.
+5. **Tests in a workspace that Vitest discovers.** `test-phases` is not a workspace, and Vitest includes only `packages/*/test`, `services/*/test` and `apps/*/test` (`vitest.config.ts:13`). The tests live in `services/telephony/test/` and import the `test-phases/lib/*.mjs` modules. A sibling `.d.mts` makes the `.mjs` import typecheck (**verified by the reviewer**).
+6. **Refactor so each real dial path is importable without loading env or credentials.** The scripts execute at top level (they load `.env.local` and read credentials), so none of their dial code can be imported by a test today. Move **only the dial step** of each path into `test-phases/lib/dial.mjs` (with `dial.d.mts`), which reads no env, no files and no credentials at import and takes everything as arguments. Exports, one per real path:
+   - `dialRestForm({ fetch, url, authHeader, form, allowlist })` for the three REST paths: phase 1 `--minimal`/`--demo-url` (`phase1-ring-test.mjs:131`, `:139`), phase 2 `placePhase2Call` (`phase2-webhook-test.mjs:183`, `:197`) and phase 3 `/api/dial` (`phase3-voice-test.mjs:696`, `:697`). It checks `form.get('To')` through `guardedDial`, then calls `fetch` with that same checked form.
+   - `dialClient({ client, call, allowlist })` for phase 1's default branch (`phase1-ring-test.mjs:167-168`, `client.placeCall({ to, ... })`).
+   Each script keeps building its own body (`Url`, `StatusCallback`, TwiML) and passes it in; only the dial call and the guard move. The scripts import `dial.mjs` and `destinationGuard.mjs`. **No phase script is run to verify the refactor.**
+7. **Tests drive all four real dial paths with mocks.** For each path, build the exact input the script builds (the `URLSearchParams` with `To`, `From`, `Url`; the `placeCall` argument object), then assert: a refused destination (not listed; empty, missing, malformed or whitespace list; non-E.164) makes **zero** `fetch` or `placeCall` calls, and an allowed destination makes exactly one call whose `To` form field or `to` argument equals the checked destination (parsed from the request body, not from a local variable). Also assert the destination cannot be changed between check and call (mutating the caller's object after the check does not change what was sent). A **source scan** stays only as a secondary tripwire (each script imports `dial.mjs`, and no `Calls.json` or `placeCall` occurs outside it), since a scan alone can pass when the guard sits in a different branch from the dial.
 
 ### 8.3 Files and tests for the allowlist change
 
-Files: `test-phases/lib/destinationGuard.mjs`, `test-phases/lib/destinationGuard.d.mts`, `test-phases/phase1-ring-test.mjs`, `phase2-webhook-test.mjs`, `phase3-voice-test.mjs`, `test-phases/phase1.env.example`, `test-phases/README.md`. **No change to `packages/store`.**
-Tests: `services/telephony/test/testPhasesDestination.test.ts` (item 6). No test places a call. Docs: `test-phases/README.md`, provider plan section 0 item 1 (note the closure). No phase script is run to verify it.
+Files: `test-phases/lib/destinationGuard.mjs`, `test-phases/lib/destinationGuard.d.mts`, `test-phases/lib/dial.mjs`, `test-phases/lib/dial.d.mts` (the dial-step refactor, only the call sites listed in 8.2 item 6), `test-phases/phase1-ring-test.mjs`, `phase2-webhook-test.mjs`, `phase3-voice-test.mjs`, `test-phases/phase1.env.example`, `test-phases/README.md`. **No change to `packages/store`.**
+Tests: `services/telephony/test/testPhasesDestination.test.ts` and `testPhasesDial.test.ts` (items 6 and 7). No test places a call. Docs: `test-phases/README.md`, provider plan section 0 item 1 (note the closure). No phase script is run to verify it.
 
 ## 9. Files to change (implementation, later; not part of this plan)
 
@@ -355,8 +380,8 @@ Tests: `services/telephony/test/testPhasesDestination.test.ts` (item 6). No test
 | `services/voice-gateway/src/app.ts` | scoped `onRequest` hook; hold the verdict; route-specific `req` serializer |
 | `services/voice-gateway/src/session.ts` | verdict logged by `reqId`; ids only after admission; change the two `rejected media stream` lines (`:343`, `:382`) |
 | `services/voice-gateway/src/server.ts` | pass the config through; request-log settings (`:82`) |
-| `infra/deploy-voice-gateway.sh` | explicit mode, forms (`+` separated), URL from one shared definition, pinned `--set-secrets`, secret-level accessor grant, D1 to D8 (**read-only until approved; never run**) |
-| `infra/deploy-telephony.sh` | the same shared `VOICE_STREAM_URL` definition (`:85`), pinned token version (`:98`), D3 agreement check (**read-only; never run**) |
+| `infra/deploy-voice-gateway.sh` | explicit mode, forms (`+` separated), URL from one shared definition, pinned `--set-secrets`, secret-level accessor grant, the A4 account check helper, Gates A to C (**read-only until approved; never run**) |
+| `infra/deploy-telephony.sh` | the same shared `VOICE_STREAM_URL` definition (`:85`), pinned token version (`:98`), the A3 and B2 agreement checks, and an explicit `CALL_QUEUE_MAX_ATTEMPTS` (default 10, `:66-67`) (**read-only; never run**) |
 | `infra/` shared helper (new) | one definition of the stream URL and the forms rendering used by both scripts |
 | `.env.example`, `README.md` | the new names, the rollout state |
 | `docs/adr/0009-…` | Proposed to Accepted after the owner decides |
@@ -368,16 +393,17 @@ Tests: `services/telephony/test/testPhasesDestination.test.ts` (item 6). No test
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
 | The signed URL form is none of the approved forms | Medium (one refused discovery call) | Fail-closed discovery; diagnostic labels on refusal; widening is a new approval |
-| A correct but unobserved Cloud Run host variant (two `run.app` URL shapes exist; the scripts use the project-number form) | Medium | One shared URL definition; D3; `hostMatchesConfigured` |
+| A correct but unobserved Cloud Run host variant (two `run.app` URL shapes exist; the scripts use the project-number form) | Medium | One shared URL definition; A3 and B2; `hostMatchesConfigured` |
 | Mis-set `enforce` is a product outage; breaker does not trip | High | Isolated first, rollback drill, per-call signals (section 4.2), Q3 |
 | No emergency detection while rejecting; the existing-emergency path depends on Twilio continuing to after-stream | High | Conditional statements in 4.3; rollback to a secured revision; Twilio behaviour observed once (C2) |
 | Constant signature is replayable | Medium | Additive only; admission checks stay (section 5); per-attempt path listed |
 | First-bind `callSid` adds no independent check | Low (existing) | Documented; test pins it |
-| Deploy script erases the mode or drifts the URL between two scripts | High | Explicit mode, shared definition, D1 to D3 |
+| Deploy script erases the mode or drifts the URL between two scripts | High | Explicit mode, shared definition, A1 to A3 and B2 |
 | Token `:latest` lets instances differ; telephony takes one token | High | Pinned versions, coordinated cutover, Q5 before any production rotation |
 | Platform request logs hold the host and any probe query | Low to Medium | Policy in 4.1; no secret in the URL by design |
 | A revision tag stays reachable at zero traffic | Medium | Teardown enumerates every URL (7.3) |
-| `.mjs` import in a typechecked test | Low | Confirm with the first failing test; `.d.mts` |
+| The dial refactor changes scripts that cannot be run to verify | Medium | Move only the dial step, boundary tests drive all four paths with mocks, owner reads the diff; the scripts are run only by the owner with approval |
+| A retryable placement failure makes Cloud Tasks redial during a drill | Medium | Queue `--max-attempts 1` on the isolated queue, read back (B4), future `CALL_QUEUE_MAX_ATTEMPTS` item |
 | Mocked tests share the signing function with the code | Medium | Published vector R8; the real call is the only true evidence |
 
 ## 11. Estimate
@@ -390,7 +416,7 @@ Implementation and tests: about 1.5 to 2 engineer-days (new module and hook abou
 - `off` changes no behaviour; `report` (local only) never changes an outcome, including on a verifier error; `enforce` rejects before any session, store read, Gemini session, cost reservation or media handling (spies at zero), and fails closed on any error.
 - On Cloud Run only `enforce` starts. No deployed revision ever accepts an unsigned upgrade.
 - Logs carry `reqId`, labels and, only after admission, bound ids; the capturing-logger test proves no synthetic secret appears anywhere.
-- `enforce` cannot start without a token, a configured URL and a named forms list; both deploy scripts cannot run without an explicit mode, share one URL definition, pin the secret version, and pass D1 to D8.
+- `enforce` cannot start without a token, a configured URL and a named forms list; both deploy scripts cannot run without an explicit mode, share one URL definition, pin the secret version, and pass Gates A to C.
 - The stream token, call id, attempt, status, cap and consent checks are unchanged and still tested, including same-attempt replay, first-bind and legacy cases.
 - After E4, the observed form is recorded in ADR 0009 and the owner moves the status from Proposed to Accepted.
 - The cutover test T-K passes and the isolated-account drill was run once.
@@ -416,8 +442,8 @@ Implementation and tests: about 1.5 to 2 engineer-days (new module and hook abou
 
 Merged with the earlier seven; resolved ones are dropped (the report window question and the throwaway-project question are answered by the revised rollout, which is isolated and `enforce`-only).
 
-- **Q1.** First production deploy: `enforce` with the form observed in isolation, always (the only option now that no `report` is deployed). Do you also want an additional real-call confirmation in production before scheduler jobs are enabled (D6 assumes yes)?
-- **Q2.** Budget: is the proposed USD 5 enough for the real calls in section 7 (E3, E6c, E7: at most three) plus a small isolated Cloud Run run? Per-call cost is not estimated here.
+- **Q1.** A real confirmation call on the exact production configuration is now **mandatory** before any scheduled traffic (Gate C2), approved separately and counted in the budget. Do you approve that as a fixed rule, with the call as a staff "Call now" to a registered test phone?
+- **Q2.** Budget: is the proposed USD 5 enough for at most **four** real calls (E3, E6c if approved, E7, and the mandatory production confirmation in E9) plus a small isolated Cloud Run run? Per-call cost is not estimated here.
 - **Q3.** Do you want a telephony-side signal for "attempts reserved but never admitted" (alert, not a breaker input), given the breaker will not and should not trip on rejected upgrades? It is a larger change in ADR 0002/0008 territory.
 - **Q4.** Add `<Stream statusCallback>` so Twilio reports `stream-error` text for C2 and 31920? It is a telephony TwiML change and a new signed route.
 - **Q5.** Should telephony webhooks also accept a second token? This is now a **precondition** for any production Auth Token rotation (section 7.2).
@@ -426,3 +452,6 @@ Merged with the earlier seven; resolved ones are dropped (the report window ques
 - **Q8 (new).** Is a dedicated Twilio subaccount for verification available, with its own token (assumed, R18)? If not, which isolation do you accept?
 - **Q9 (new).** Is the rejection drill (C2) worth one extra staff "Call now", or do you accept leaving Twilio's behaviour after a refused upgrade as an assumption protected only by rollback?
 - **Q10 (new).** May `server.ts` request logging for the stream route be reduced to method and route name, and do you accept the platform-log policy in section 4.1 (host and probe queries may appear in Cloud Run request logs)?
+- **Q11 (new).** Approve setting `--max-attempts 1` on the isolated call queue for the rejection drill (and restoring it), and a `CALL_QUEUE_MAX_ATTEMPTS` knob in `deploy-telephony.sh` as a future item?
+- **Q12 (new).** Approve the read-only A4 Twilio account check (two HTTP status codes printed, no secret output), run from your own shell, once per target account?
+- **Q13 (new).** Approve the dial-step refactor of the three phase scripts (only the dial call moves into `test-phases/lib/dial.mjs`)?
