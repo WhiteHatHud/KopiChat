@@ -212,6 +212,8 @@ The Twilio equivalent (C5) uses the same recovery routes.
 
 ## 5. Phase E: WebSocket authentication (Twilio Media Streams to the voice gateway)
 
+> **Detailed plan (Phase 3D, 2026-12-22):** [twilio-ws-signature-plan.md](twilio-ws-signature-plan.md) and the draft [ADR 0009](../adr/0009-twilio-media-stream-signature-verification.md). It researches the official Twilio docs, refines this section (the configured-URL-only rule supersedes the `Host`-derived report-mode candidates in 5.2), and adds the `test-phases` destination allowlist plan. This section stays as the Phase 2 baseline.
+
 ### 5.1 What exists today (verified)
 
 - **No signature check on the upgrade:** `/twilio/stream` is registered with `websocket: true` and no hook (`services/voice-gateway/src/app.ts:19-40`). ADR 0006:66-77 records why none was added.
