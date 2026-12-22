@@ -126,7 +126,7 @@ function alertCounts(dialled: readonly NonNullable<CallProgress['emergencyLegs']
   const pressed = dialled.filter((leg) => leg.acknowledged).length;
   const answered = dialled.filter((leg) => leg.answered || leg.acknowledged).length;
   const presses = pressed === 0 ? 'No press of 1 has been recorded.' : pressed === 1 ? '1 press of 1 has been recorded.' : `${pressed} presses of 1 have been recorded.`;
-  return `So far, ${answered} of ${n} alert ${n === 1 ? 'call' : 'calls'} ${answered === 1 ? 'was' : 'were'} answered. ${presses}`;
+  return `So far, ${answered} of ${n} alert ${n === 1 ? 'call' : 'calls'} ${n === 1 || answered === 1 ? 'was' : 'were'} answered. ${presses}`;
 }
 
 /** What the button says about the call, in a sentence AAC staff can act on. */
