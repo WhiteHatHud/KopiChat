@@ -16,6 +16,94 @@ const b = await chromium.launch({ headless: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const staffHeaders = { authorization: 'Bearer demo-toapayoh-1', 'x-kopichat-org': 'demo-aac-toapayoh' };
 
+// ---------- family payload checker (allowlist at every level) ----------
+// Shape of the family dashboard JSON: `presentNokDashboard` (services/api/src/views.ts:783-826) plus `receivesAlerts`
+// added in services/api/src/app.ts:857. Nested shapes: familyToday (views.ts:757-777), familyGlance (716-748, with
+// describeTag at 601-604 and the TagTrend counts from packages/core/src/wellnessTags.ts:149-156), calls (794-807),
+// alerts (809-819), staff (821). A key that is not listed here fails, whatever its name or depth.
+const L = 'leaf'; // a JSON scalar: string, number, boolean or null; an object or array there fails
+const obj = (keys, optional = []) => ({ keys, optional });
+const arr = (each) => ({ each });
+const DOMAINS = obj(Object.fromEntries(['body', 'food', 'sleep', 'mood', 'social', 'activity'].map((d) => [d, L]))); // LIFE_DOMAINS, wellnessTags.ts:5
+const TAG = obj({ id: L, label: L, domain: L, polarity: L }); // describeTag, views.ts:603
+const FAMILY_SCHEMA = obj({
+  resident: obj({ id: L, name: L, portrait: L }), // 785
+  timeZone: L, // 786
+  today: obj({ status: L, at: L }), // familyToday return, 757
+  nextCallAt: L, // 788
+  glance: obj({ // 716-748
+    shareMood: L,
+    latest: obj({ startedAt: L, headline: L, domains: DOMAINS }), // 736-742 (null when no connected call)
+    days: arr(obj({ date: L, tagged: L, domains: DOMAINS })), // 720-728
+    trends: arr(obj({ id: L, label: L, domain: L, polarity: L, last: L, previous: L, lastCalls: L, previousCalls: L, direction: L })), // 732, wellnessTags.ts:149-156
+  }),
+  calls: arr(obj({ startedAt: L, connected: L, noReply: L, notesPending: L, durationSec: L, summary: L, headline: L, domains: DOMAINS, tags: arr(TAG) }, ['noReply'])), // 794-807
+  alerts: arr(obj({ sentAt: L, channels: arr(L), deliveries: arr(obj({ channel: L, status: L, errorCode: L })), caseStatus: L, caseStatusLabel: L })), // 809-819
+  staff: obj({ name: L, phone: L, email: L }), // 821
+  receivesAlerts: L, // app.ts:857
+});
+// Phone rule. Candidate = a run of 8-15 digits, optionally led by +, that may contain spaces, hyphens, dots and parentheses
+// between digits (so "+65 9000 0101", "9000-0101", "(65) 9000.0101" are found inside longer strings). Normalise by
+// stripping those separators. A value that is wholly an ISO date or timestamp is skipped, so dates never count as phones.
+// Any other candidate with 8+ digits is phone-like. JSON numbers are checked as their decimal string.
+const ISO_WHOLE = /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/;
+const CANDIDATE = /\+?\(?\d[\d\s().-]{6,}\d/g;
+function phoneCandidates(s) {
+  if (ISO_WHOLE.test(s)) return [];
+  const found = [];
+  for (const m of s.matchAll(CANDIDATE)) {
+    const normalized = m[0].replace(/[\s().-]/g, '');
+    const digits = normalized.replace(/\D/g, '');
+    if (digits.length >= 8 && digits.length <= 15) found.push({ raw: m[0], normalized });
+  }
+  return found;
+}
+function auditFamilyPayload(j) {
+  const unknownKeys = [], badTypes = [], phones = [];
+  const scan = (v, path) => {
+    const strs = typeof v === 'string' ? [v] : typeof v === 'number' && Number.isInteger(v) ? [String(v)] : [];
+    for (const s of strs) for (const c of phoneCandidates(s)) phones.push({ path, ...c });
+  };
+  const walk = (v, schema, path) => {
+    if (schema === L) {
+      if (v !== null && typeof v === 'object') badTypes.push(`${path} (object/array where a scalar is allowed)`);
+      else scan(v, path);
+    } else if ('each' in schema) {
+      if (!Array.isArray(v)) badTypes.push(`${path} (expected array)`);
+      else v.forEach((x, i) => walk(x, schema.each, `${path}[${i}]`));
+    } else if (v === null) { /* nullable object (latest, domains) */ }
+    else if (typeof v !== 'object' || Array.isArray(v)) badTypes.push(`${path} (expected object or null)`);
+    else for (const [k, x] of Object.entries(v)) {
+      if (!(k in schema.keys)) { unknownKeys.push(`${path}.${k}`); walkUnknown(x, `${path}.${k}`); } else walk(x, schema.keys[k], `${path}.${k}`);
+    }
+  };
+  // Values under an unexpected key still count for the phone scan.
+  const walkUnknown = (v, path) => { if (Array.isArray(v)) v.forEach((x, i) => walkUnknown(x, `${path}[${i}]`)); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walkUnknown(x, `${path}.${k}`); else scan(v, path); };
+  walk(j, FAMILY_SCHEMA, '$');
+  const missingTop = Object.entries(FAMILY_SCHEMA.keys).filter(([k]) => !(j && typeof j === 'object' && k in j)).map(([k]) => k);
+  return { unknownKeys, badTypes, missingTop, phones };
+}
+// Negative self-test on an in-memory sample (no server): the checker must pass a clean payload and reject injections.
+{
+  const clean = { resident: { id: 'x', name: 'Sample', portrait: null }, timeZone: 'Asia/Singapore', today: { status: 'talked', at: '2026-12-22T01:02:03.000Z' }, nextCallAt: '2026-12-23T01:00:00.000Z',
+    glance: { shareMood: true, latest: null, days: [{ date: '2026-12-22', tagged: false, domains: null }], trends: [] },
+    calls: [{ startedAt: '2026-12-22T01:02:03.000Z', connected: true, notesPending: false, durationSec: 120, summary: null, headline: null, domains: null, tags: [] }],
+    alerts: [], staff: { name: 'Care team', phone: '+6561230000', email: null }, receivesAlerts: false };
+  const a0 = auditFamilyPayload(clean);
+  check('self-test: clean sample (ISO timestamps, dates, staff.phone only) passes the checker', a0.unknownKeys.length + a0.badTypes.length + a0.missingTop.length === 0 && a0.phones.length === 1 && a0.phones[0].path === '$.staff.phone', JSON.stringify(a0));
+  const dirty = structuredClone(clean);
+  dirty.calls[0].transcript = [{ speaker: 'senior', text: 'synthetic' }];
+  dirty.glance.latest = { startedAt: 'x', headline: null, domains: null, extra: { nested: 1 } };
+  dirty.calls[0].headline = 'Please ring +65 9000 0101 today';
+  dirty.alerts.push({ sentAt: 'x', channels: [], deliveries: [{ channel: 'sms', status: null, errorCode: null, to: '90000101' }], caseStatus: 'open', caseStatusLabel: 'Open' });
+  const a1 = auditFamilyPayload(dirty);
+  check('self-test: injected nested `transcript` key is rejected', a1.unknownKeys.includes('$.calls[0].transcript'), a1.unknownKeys.join(','));
+  check('self-test: injected nested `extra` key and `to` key are rejected', a1.unknownKeys.includes('$.glance.latest.extra') && a1.unknownKeys.includes('$.alerts[0].deliveries[0].to'), a1.unknownKeys.join(','));
+  check('self-test: formatted "+65 9000 0101" inside a string is flagged as a phone outside $.staff.phone', a1.phones.some((x) => x.path === '$.calls[0].headline' && x.normalized === '+6590000101'), JSON.stringify(a1.phones));
+  check('self-test: bare 8-digit local number under an unexpected key is flagged', a1.phones.some((x) => x.path === '$.alerts[0].deliveries[0].to' && x.normalized === '90000101'), JSON.stringify(a1.phones));
+  check('self-test: object where a scalar is allowed is rejected', auditFamilyPayload({ ...clean, timeZone: { x: 1 } }).badTypes.length === 1);
+}
+
 // ---------- 1/2 case pages ----------
 const caseCalls = {};
 {
@@ -85,10 +173,6 @@ const tileNames = { dropped: 'Delta', nobody: 'Echo', nolegs: 'Foxtrot', 'none-a
   const p = await b.newPage({ viewport: { width: 1100, height: 1000 } });
   const bodies = [];
   p.on('response', async (res) => { if (res.url().includes('/api/family/')) { try { bodies.push({ url: res.url().replace(BASE, ''), body: await res.text() }); } catch {} } });
-  const FORBIDDEN_KEYS = ['emergency', 'emergencyLegs', 'emergencyNobodyRung', 'nobodyRung', 'legs', 'role', 'outcome', 'answered', 'acknowledged', 'placed', 'settled', 'providerCallId', 'recipient', 'reach', 'endedBy', 'failureCode', 'trigger', 'requestedBy', 'callSlot', 'owner', 'familyLookup', 'phone2', 'to'];
-  const TOP = ['resident', 'timeZone', 'today', 'nextCallAt', 'glance', 'calls', 'alerts', 'staff', 'receivesAlerts'];
-  const CALL = ['startedAt', 'connected', 'notesPending', 'durationSec', 'summary', 'headline', 'domains', 'tags'];
-  const walk = (o, path, f) => { if (Array.isArray(o)) o.forEach((v, i) => walk(v, `${path}[${i}]`, f)); else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) { f(k, v, `${path}.${k}`); walk(v, `${path}.${k}`, f); } };
   const ids = ['p3c-reach-a', 'p3c-reach-b', 'p3c-reach-c', ...Object.keys(tileNames).map((k) => 'p3c-now-' + k)];
   const seenPhones = new Set();
   const summary = {};
@@ -99,14 +183,12 @@ const tileNames = { dropped: 'Delta', nobody: 'Echo', nolegs: 'Foxtrot', 'none-a
     const dash = bodies.find((x) => x.url === `/api/family/residents/${id}/dashboard`);
     if (!dash) { check('family ' + id + ': dashboard response captured', false); continue; }
     const j = JSON.parse(dash.body);
-    const badKeys = [], phones = [];
-    walk(j, '$', (k, v, path) => { if (FORBIDDEN_KEYS.includes(k)) badKeys.push(path); if (typeof v === 'string') for (const m of v.matchAll(/\+?65\d{8}|\b[89]\d{7}\b/g)) phones.push([path, m[0]]); });
-    check(`family ${id}: no alert-leg, reach or staff-only keys anywhere`, badKeys.length === 0, badKeys.join(','));
-    check(`family ${id}: only the expected top-level keys`, JSON.stringify(Object.keys(j).sort()) === JSON.stringify([...TOP].sort()), Object.keys(j).join(','));
-    check(`family ${id}: staff has only name, phone, email`, JSON.stringify(Object.keys(j.staff).sort()) === '["email","name","phone"]', Object.keys(j.staff).join(','));
-    check(`family ${id}: calls carry only the expected keys`, j.calls.every((c) => Object.keys(c).every((k) => CALL.includes(k))), [...new Set(j.calls.flatMap((c) => Object.keys(c)))].join(','));
-    check(`family ${id}: the only phone is staff.phone`, phones.every(([path]) => path === '$.staff.phone') && (j.staff.phone ? true : true), JSON.stringify(phones));
-    phones.forEach(([, m]) => seenPhones.add(m));
+    const { unknownKeys, badTypes, missingTop, phones } = auditFamilyPayload(j);
+    check(`family ${id}: every key at every nesting level is on the allowlist`, unknownKeys.length === 0, unknownKeys.join(','));
+    check(`family ${id}: every value has the allowed type (scalar leaf, object or array as specified)`, badTypes.length === 0, badTypes.join(','));
+    check(`family ${id}: all 9 top-level keys present`, missingTop.length === 0, missingTop.join(','));
+    check(`family ${id}: the only phone-like value is $.staff.phone`, phones.every((x) => x.path === '$.staff.phone') && phones.length <= 1, JSON.stringify(phones));
+    phones.forEach((x) => seenPhones.add(x.normalized));
     const rendered = await p.locator('main').innerText();
     check(`family ${id}: rendered page has no 659000 number, alert-leg or reach wording`, !/659000|9000\s?0\d{3}|alert call|pressed 1|press of 1|nobody|dialled/i.test(rendered));
     summary[id] = { calls: j.calls.length, connected: j.calls.map((c) => c.connected) };
