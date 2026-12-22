@@ -91,3 +91,33 @@ Read `AGENTS.md`, this file, then `git log` and `git status`. Run `npm ci --igno
 
 - The web groups days by the Singapore start date and stops the streak at a reached day, so it can still differ from the API's today/yesterday unreached logic.
 - "Talked in" counts `silent_after_greeting` as reached, by `classifyMissedAttempt` policy.
+
+## Review round 2
+
+Definition (orchestrator): a leg is **placed** when KopiChat *dialled* it, meaning the provider accepted the attempt; it does not mean the phone rang. Wording says "dialled", never "phoned" or "rang".
+
+Final mapping, also in the comment on `presentEmergencyLeg` (`services/api/src/views.ts`), from `EmergencyLeg` / `EmergencyLegOutcome` in `packages/store/src/model.ts`:
+
+| Stored leg | placed | settled | answered | acknowledged |
+| --- | --- | --- | --- | --- |
+| claimed (`claimedAt`), a transfer is dialling it | no | no | no | no |
+| refused for a demo destination (`error`, not retryable) | no | yes | no | no |
+| provider rejected, retryable, not redialled yet | no | no | no | no |
+| `failed` with no id, `ringingAt` or `answeredAt` | no | yes | no | no |
+| `failed` with an id or `ringingAt` | yes | yes | no | no |
+| `failed` with `answeredAt` | yes | yes | yes | no |
+| `accepted`, `ringing` | yes | no | no | no |
+| `answered` | yes | no | yes | by `acknowledgedAt` |
+| `completed` | yes | yes | yes (even without `answeredAt`) | by `acknowledgedAt` |
+| `no_answer`, `busy`, `canceled` | yes | yes | no | no |
+| any leg with `acknowledgedAt` | yes | by outcome | yes | yes |
+
+- **F1.** The legacy completed-emergency sentence "phoned care staff and next-of-kin" was wrong whenever the transfer found nobody (`nobodyRung`, no legs: no contacts or an unverified organisation, `bridge.ts` `nobody()`). **Deliberate correction of legacy text:** with no legs, empty legs, `nobodyRung`, or no dialled leg it now reads "KopiChat treated this call as an emergency. Open the case to see who was alerted." The existing test that pinned the old sentence was changed. In progress it reads "KopiChat is alerting care contacts to join the call." The API adds `emergencyNobodyRung: true` only when set.
+- **F2.** `pollDecision` (`apps/web/src/callNow.ts`) decides before every next request, on success and error alike (an error is judged on the last good response). The window starts once, when the call is first seen ended, on `performance.now()`. The 3 s cadence, cleanup and markup are unchanged.
+- **F3.** An ended emergency is also followed, inside the same window, while its legs are not written yet (the gateway persists `emergency` before the transfer is enqueued) and while a leg is claimed or retryable and not redialled. It never extends past the window. **The 2 minutes is best effort:** the 45 s ring timeout does not bound task delivery, retries or callback writes, and a later press of 1 may only show after reopening the page.
+- **F4.** A recorded press counts the leg as answered, so the text never says "0 of N answered" with a press. Text: "So far, 1 of 2 alert calls was answered. No press of 1 has been recorded." No claim of a join.
+- **Nits.** "1 of N … was". The CONSENT_AND_PRIVACY row says recorded presses of 1. The no-legs test asserts HTTP 200. The family-dashboard characterisation test (`callOutcome.test.ts`, "is not on what family see") shows `emergencyLegs`, `acknowledged` and the leg number are absent from `/api/family/residents/:id/dashboard`.
+
+### Failing-first (round 2)
+
+`views.ts`, `callNow.ts`, `CallNowButton.tsx` restored to `343f238`: 16 of 37 failed in `callOutcome.test.ts` and `callNow.test.ts` (21 passed). Failed: neutral and in-progress wording, answered/press wording, singular "was", roles dialled, no-evidence wording, window with unset legs, `pollDecision` (3), press implies answered, failed leg placement, ringingAt/answeredAt dialled, retryable unsettled, nobodyRung exposed. Characterisation (passes before): family dashboard, press only from `acknowledgedAt`, completed counts as answered, claimed/refused legs.

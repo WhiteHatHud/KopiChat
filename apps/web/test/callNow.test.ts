@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FOLLOW_ALERTS_MS, formatManualCallStatus, isManualCallActive, shouldKeepFollowing, type CallProgress } from '../src/callNow';
+import { FOLLOW_ALERTS_MS, formatManualCallStatus, isManualCallActive, pollDecision, shouldKeepFollowing, type CallProgress } from '../src/callNow';
 
 const p = (overrides: Partial<CallProgress>): CallProgress => ({
   id: '2026-10-01-now-1',
@@ -39,71 +39,111 @@ describe('following a call staff asked for', () => {
 
   it('does not claim anyone joined an emergency call, and says when the senior is waiting for them', () => {
     expect(formatManualCallStatus(p({ status: 'in_progress', endedBy: 'emergency' }), 'Auntie Mei')).toBe(
-      'Auntie Mei may need help now. KopiChat is phoning AAC care staff and next-of-kin to join the call.',
+      'Auntie Mei may need help now. KopiChat is alerting care contacts to join the call.',
     );
     expect(formatManualCallStatus(p({ status: 'completed', endedBy: 'emergency' }), 'Auntie Mei')).not.toMatch(/put through|connected/);
   });
 
   describe('emergency alert calls', () => {
     type Leg = NonNullable<CallProgress['emergencyLegs']>[number];
-    const done = (emergencyLegs: CallProgress['emergencyLegs']) => formatManualCallStatus(p({ status: 'completed', endedBy: 'emergency', emergencyLegs }), 'Auntie Mei');
+    const done = (emergencyLegs: CallProgress['emergencyLegs'], more: Partial<CallProgress> = {}) =>
+      formatManualCallStatus(p({ status: 'completed', endedBy: 'emergency', emergencyLegs, ...more }), 'Auntie Mei');
     const leg = (role: Leg['role'], o: Partial<Leg> = {}): Leg => ({ role, outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false, ...o });
+    const neutral = 'KopiChat treated this call as an emergency. Open the case to see who was alerted.';
 
     it('reads as the last recorded state, keeps answered and pressed 1 apart, and never says joined', () => {
       const text = done([leg('staff', { outcome: 'answered', answered: true }), leg('family')]);
-      expect(text).toContain('So far, 1 of 2 alert calls were answered; nobody has pressed 1.');
-      expect(text).not.toMatch(/joined|acknowledged|to join/);
+      expect(text).toBe('KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 1 of 2 alert calls was answered. No press of 1 has been recorded.');
+      expect(text).not.toMatch(/joined|acknowledged|to join|phoned|rang/);
     });
 
-    it('says how many pressed 1 only when someone did', () => {
-      expect(done([leg('staff', { answered: true, acknowledged: true }), leg('family', { answered: true })])).toContain('So far, 2 of 2 alert calls were answered; 1 pressed 1.');
-      expect(done([leg('staff', { answered: true, acknowledged: true })])).toContain('So far, 1 of 1 alert call was answered; 1 pressed 1.');
+    it('says how many presses of 1 were recorded only when there were some', () => {
+      expect(done([leg('staff', { answered: true, acknowledged: true }), leg('family', { answered: true })])).toContain('So far, 2 of 2 alert calls were answered. 1 press of 1 has been recorded.');
+      expect(done([leg('staff', { answered: true, acknowledged: true }), leg('family', { answered: true, acknowledged: true })])).toContain('2 presses of 1 have been recorded.');
+      expect(done([leg('staff', { answered: true, acknowledged: true })])).toContain('So far, 1 of 1 alert call was answered. 1 press of 1 has been recorded.');
+      expect(done([leg('staff'), leg('family')])).toContain('0 of 2 alert calls were answered.');
     });
 
-    it('names only the roles that were actually placed', () => {
+    it('never reports a press of 1 on a call it counts as unanswered', () => {
+      expect(done([leg('staff', { answered: false, acknowledged: true }), leg('family')])).toContain('1 of 2 alert calls was answered. 1 press of 1 has been recorded.');
+    });
+
+    it('names only the roles that were actually dialled', () => {
       const text = done([leg('staff', { answered: true }), leg('family', { placed: false, outcome: null, settled: true })]);
-      expect(text).toContain('phoned care staff.');
+      expect(text).toContain('dialled care staff.');
       expect(text).toContain('1 of 1 alert call was answered');
       expect(text).not.toMatch(/next-of-kin/);
-      expect(done([leg('staff', { placed: false, outcome: null }), leg('family')])).toContain('phoned next-of-kin.');
-      expect(done([leg('staff'), leg('family')])).toContain('phoned care staff and next-of-kin.');
+      expect(done([leg('staff', { placed: false, outcome: null }), leg('family')])).toContain('dialled next-of-kin.');
     });
 
-    it('does not say anyone was phoned when no leg was placed', () => {
-      const text = done([leg('staff', { placed: false, outcome: null }), leg('family', { placed: false, outcome: 'failed', settled: true })]);
-      expect(text).toBe('KopiChat treated this call as an emergency. Open the case to see who was alerted.');
+    it('does not say anyone was dialled when no leg was', () => {
+      expect(done([leg('staff', { placed: false, outcome: null }), leg('family', { placed: false, outcome: 'failed', settled: true })])).toBe(neutral);
     });
 
-    it('keeps today’s text when the response has no legs', () => {
-      const today = 'KopiChat treated this call as an emergency and phoned care staff and next-of-kin. Open the case to see who was alerted.';
-      expect(done(undefined)).toBe(today);
-      expect(done([])).toBe(today);
+    it('does not claim anyone was alerted when there is no placement evidence: no legs, empty legs, or nobody rung', () => {
+      expect(done(undefined)).toBe(neutral);
+      expect(done([])).toBe(neutral);
+      expect(done(undefined, { emergencyNobodyRung: true })).toBe(neutral);
+    });
+
+    it('does not name who is being alerted before placement is known', () => {
+      const text = formatManualCallStatus(p({ status: 'in_progress', endedBy: 'emergency' }), 'Auntie Mei');
+      expect(text).toBe('Auntie Mei may need help now. KopiChat is alerting care contacts to join the call.');
     });
   });
 
   describe('when to stop following', () => {
-    const ended = (legs: CallProgress['emergencyLegs']) => p({ status: 'completed', endedBy: 'emergency', emergencyLegs: legs });
+    const ended = (legs: CallProgress['emergencyLegs'], more: Partial<CallProgress> = {}) => p({ status: 'completed', endedBy: 'emergency', emergencyLegs: legs, ...more });
     const ringing = { role: 'staff' as const, outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false };
     const t0 = 1_000_000;
 
-    it('follows an active call, and an ended one without legs stops at once', () => {
+    it('follows an active call, and an ended one without alerts stops at once', () => {
       expect(shouldKeepFollowing(p({ status: 'in_progress' }), t0, null)).toBe(true);
       expect(shouldKeepFollowing(p({ status: 'completed', endedBy: 'agent' }), t0, t0)).toBe(false);
-      expect(shouldKeepFollowing(ended([]), t0, t0)).toBe(false);
+      expect(shouldKeepFollowing(ended(undefined, { endedBy: 'agent' }), t0, t0)).toBe(false);
     });
 
-    it('keeps following an ended call while a placed leg is unsettled, for a bounded time', () => {
+    it('keeps following an ended call while a leg is unsettled, for a bounded time', () => {
       expect(shouldKeepFollowing(ended([ringing]), t0 + 1000, t0)).toBe(true);
       expect(shouldKeepFollowing(ended([ringing]), t0 + FOLLOW_ALERTS_MS, t0)).toBe(false);
     });
 
-    it('keeps following while a transfer still holds a claim on a leg it has not dialled yet', () => {
+    it('keeps following while a transfer holds a claim, or a retryable leg has not been dialled', () => {
       expect(shouldKeepFollowing(ended([{ ...ringing, placed: false, outcome: null }]), t0 + 1000, t0)).toBe(true);
     });
 
-    it('stops once every placed leg has settled, and ignores legs never placed', () => {
+    it('keeps following, within the window, when the emergency is recorded but its legs are not yet', () => {
+      expect(shouldKeepFollowing(ended(undefined), t0 + 1000, t0)).toBe(true);
+      expect(shouldKeepFollowing(ended([]), t0 + 1000, t0)).toBe(true);
+      expect(shouldKeepFollowing(ended(undefined), t0 + FOLLOW_ALERTS_MS, t0)).toBe(false);
+      expect(shouldKeepFollowing(ended(undefined, { emergencyNobodyRung: true }), t0 + 1000, t0)).toBe(false);
+    });
+
+    it('stops once every leg has settled', () => {
       expect(shouldKeepFollowing(ended([{ ...ringing, outcome: 'completed', settled: true }]), t0 + 1000, t0)).toBe(false);
       expect(shouldKeepFollowing(ended([{ ...ringing, placed: false, outcome: null, settled: true }]), t0 + 1000, t0)).toBe(false);
+    });
+  });
+
+  describe('each poll decision, success or error', () => {
+    const live = ({ legs: [{ role: 'staff', outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false }] });
+    const ended = () => p({ status: 'completed', endedBy: 'emergency', emergencyLegs: live.legs as CallProgress['emergencyLegs'] });
+
+    it('starts the window the first time an ended call is seen, and never restarts it', () => {
+      const first = pollDecision(ended(), 500, null);
+      expect(first).toEqual({ keep: true, terminalSince: 500 });
+      expect(pollDecision(ended(), 500 + FOLLOW_ALERTS_MS - 1, first.terminalSince)).toEqual({ keep: true, terminalSince: 500 });
+      expect(pollDecision(ended(), 500 + FOLLOW_ALERTS_MS, first.terminalSince).keep).toBe(false);
+    });
+
+    it('applies the same window after a failed request, using the last good response', () => {
+      expect(pollDecision(ended(), 500 + 10_000, 500).keep).toBe(true);
+      expect(pollDecision(ended(), 500 + FOLLOW_ALERTS_MS + 3000, 500).keep).toBe(false);
+    });
+
+    it('keeps retrying while nothing has loaded yet, or the call is still active', () => {
+      expect(pollDecision(null, 9_999_999, null)).toEqual({ keep: true, terminalSince: null });
+      expect(pollDecision(p({ status: 'in_progress' }), 9_999_999, null)).toEqual({ keep: true, terminalSince: null });
     });
   });
 });

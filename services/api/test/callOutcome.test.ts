@@ -93,6 +93,11 @@ describe('Call Now progress: emergency alert calls', () => {
     expect(body.emergencyLegs[0]).toMatchObject({ outcome: 'completed', answered: true, acknowledged: false });
   });
 
+  it('counts a recorded press of 1 as an answered call (a press needs one)', async () => {
+    const { body } = await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs: [placedLeg('staff', STAFF_LEG_TO, { outcome: 'answered', acknowledgedAt: NOW.toISOString() })] });
+    expect(body.emergencyLegs[0]).toMatchObject({ answered: true, acknowledged: true });
+  });
+
   describe('which legs were actually placed', () => {
     const only = async (legs: Record<string, unknown>[]) => (await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs })).body.emergencyLegs as { placed: boolean; settled: boolean }[];
 
@@ -109,12 +114,26 @@ describe('Call Now progress: emergency alert calls', () => {
     it('does not call a leg the provider could not place, or reported failed, a placed call', async () => {
       const legs = await only([
         leg('staff', STAFF_LEG_TO, { error: 'Twilio 500', retryable: true }),
-        placedLeg('family', FAMILY_LEG_TO, { outcome: 'failed', errorCode: '21211' }),
+        leg('family', FAMILY_LEG_TO, { outcome: 'failed', errorCode: '21211' }),
       ]);
       expect(legs).toEqual([
-        { role: 'staff', outcome: null, answered: false, acknowledged: false, placed: false, settled: true },
+        { role: 'staff', outcome: null, answered: false, acknowledged: false, placed: false, settled: false },
         { role: 'family', outcome: 'failed', answered: false, acknowledged: false, placed: false, settled: true },
       ].map((e) => expect.objectContaining(e)));
+    });
+
+    it('counts a leg as dialled when the provider reported it ringing or answered, even if it then failed', async () => {
+      const legs = await only([
+        leg('staff', STAFF_LEG_TO, { outcome: 'failed', ringingAt: NOW.toISOString() }),
+        leg('family', FAMILY_LEG_TO, { outcome: 'failed', answeredAt: NOW.toISOString() }),
+        placedLeg('family', '+6591234503', { outcome: 'failed' }),
+      ]);
+      expect(legs.map((l) => [l.placed, l.settled])).toEqual([[true, true], [true, true], [true, true]]);
+    });
+
+    it('leaves a retryable leg that has not been dialled yet unsettled', async () => {
+      const legs = await only([leg('staff', STAFF_LEG_TO, { error: 'Twilio 500', retryable: true })]);
+      expect(legs).toEqual([expect.objectContaining({ placed: false, settled: false })]);
     });
 
     it('is settled once a placed leg has a final outcome, and not while it is ringing', async () => {
@@ -124,8 +143,14 @@ describe('Call Now progress: emergency alert calls', () => {
   });
 
   it('has no emergencyLegs when the emergency rang nobody, as before', async () => {
-    expect((await progressOf({ at: NOW.toISOString(), caseId: 'case-1', nobodyRung: true })).body).not.toHaveProperty('emergencyLegs');
-    expect((await progressOf(undefined)).body).not.toHaveProperty('emergencyLegs');
+    const rung = await progressOf({ at: NOW.toISOString(), caseId: 'case-1', nobodyRung: true });
+    expect(rung.res.statusCode).toBe(200);
+    expect(rung.body).not.toHaveProperty('emergencyLegs');
+    expect(rung.body.emergencyNobodyRung).toBe(true);
+    const none = await progressOf(undefined);
+    expect(none.res.statusCode).toBe(200);
+    expect(none.body).not.toHaveProperty('emergencyLegs');
+    expect(none.body).not.toHaveProperty('emergencyNobodyRung');
   });
 
   it('carries no phone number, name or provider id, and exactly the agreed fields', async () => {

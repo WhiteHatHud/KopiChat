@@ -12,6 +12,8 @@ export interface CallProgress {
   endedBy: string | null;
   failureCode: string | null;
   /** Staff only. `placed`: a call was actually made; `settled`: nothing more is expected from the leg. No identifiers. */
+  /** The transfer found nobody to dial. */
+  emergencyNobodyRung?: boolean;
   emergencyLegs?: { role: 'staff' | 'family'; outcome: string | null; answered: boolean; acknowledged: boolean; placed: boolean; settled: boolean }[];
 }
 
@@ -21,18 +23,35 @@ export function isManualCallActive(status: CallProgress['status']): boolean {
 }
 
 /**
- * After the senior's call has ended, alert calls can still be ringing and a press of 1 can still be
- * recorded. The ring timeout is 45 s (`ALERT_RING_TIMEOUT_SEC`, services/telephony/src/bridge.ts), so
- * two minutes covers ringing and its callbacks; an answered leg may stay open longer, and the text
- * then reads as the last recorded state.
+ * After the senior's call has ended, alert calls may still be dialled, ring, or record a press of 1.
+ * This is a best-effort window, not a guarantee: the 45 s ring timeout (`ALERT_RING_TIMEOUT_SEC`,
+ * services/telephony/src/bridge.ts) does not bound how long the transfer task takes to be delivered,
+ * retried, or to have its callbacks written. A later press of 1 may only show after reopening the page.
  */
 export const FOLLOW_ALERTS_MS = 120_000;
 
-/** Whether the button keeps polling. `terminalSince` is when the call was first seen ended. */
+/** An ended emergency whose alerts may still change: legs not yet written, or one not settled. */
+function alertsMayChange(p: CallProgress): boolean {
+  if (p.endedBy !== 'emergency') return false;
+  if (!p.emergencyLegs?.length) return !p.emergencyNobodyRung;
+  return p.emergencyLegs.some((leg) => !leg.settled);
+}
+
+/** Whether to poll again. `terminalSince` is a monotonic time (performance.now) when the call was first seen ended. */
 export function shouldKeepFollowing(p: CallProgress, nowMs: number, terminalSince: number | null): boolean {
   if (isManualCallActive(p.status)) return true;
-  if (terminalSince === null || !p.emergencyLegs?.some((leg) => !leg.settled)) return false;
+  if (terminalSince === null || !alertsMayChange(p)) return false;
   return nowMs - terminalSince < FOLLOW_ALERTS_MS;
+}
+
+/**
+ * One decision for every poll, whether the request worked or not. `last` is the newest good response
+ * (null before any). A failed request is judged on the last response, so the window holds on errors too.
+ */
+export function pollDecision(last: CallProgress | null, nowMs: number, terminalSince: number | null): { keep: boolean; terminalSince: number | null } {
+  if (!last) return { keep: true, terminalSince };
+  const since = terminalSince ?? (isManualCallActive(last.status) ? null : nowMs);
+  return { keep: shouldKeepFollowing(last, nowMs, since), terminalSince: since };
 }
 
 const NOT_PLACED: Record<string, string> = {
@@ -57,7 +76,7 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
     case 'in_progress':
       // The conversation has ended as an emergency and the senior is on hold for the live bridge.
       if (p.endedBy === 'emergency') {
-        return `${name} may need help now. KopiChat is phoning AAC care staff and next-of-kin to join the call.`;
+        return `${name} may need help now. KopiChat is alerting care contacts to join the call.`;
       }
       return `KopiChat is on the call with ${name}.`;
     case 'no_answer':
@@ -68,18 +87,17 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
     }
     case 'completed':
       if (p.endedBy === 'emergency') {
-        if (p.emergencyLegs?.length) {
-          // Picking up and pressing 1 are different facts: a voicemail picks up, and a press is a keypress, not a confirmed join.
-          // Only calls that were really placed count, and the legs can still change, so this is the last recorded state.
-          const placed = p.emergencyLegs.filter((leg) => leg.placed);
-          if (!placed.length) return 'KopiChat treated this call as an emergency. Open the case to see who was alerted.';
-          const who = [placed.some((l) => l.role === 'staff') && 'care staff', placed.some((l) => l.role === 'family') && 'next-of-kin'].filter(Boolean).join(' and ');
-          const n = placed.length;
-          const answered = placed.filter((leg) => leg.answered).length;
-          const pressed = placed.filter((leg) => leg.acknowledged).length;
-          return `KopiChat treated this call as an emergency and phoned ${who}. So far, ${answered} of ${n} alert ${n === 1 ? 'call was' : 'calls were'} answered; ${pressed ? `${pressed} pressed 1` : 'nobody has pressed 1'}.`;
-        }
-        return 'KopiChat treated this call as an emergency and phoned care staff and next-of-kin. Open the case to see who was alerted.';
+        // Only calls KopiChat dialled count, and the legs can still change, so this is the last recorded state.
+        // Nothing is said about who was alerted without evidence of a dial (no legs, or nobody to dial).
+        const dialled = p.emergencyLegs?.filter((leg) => leg.placed) ?? [];
+        if (!dialled.length) return 'KopiChat treated this call as an emergency. Open the case to see who was alerted.';
+        const who = [dialled.some((l) => l.role === 'staff') && 'care staff', dialled.some((l) => l.role === 'family') && 'next-of-kin'].filter(Boolean).join(' and ');
+        const n = dialled.length;
+        // Picking up and pressing 1 are different facts, and a press is a keypress, never a confirmed join.
+        const pressed = dialled.filter((leg) => leg.acknowledged).length;
+        const answered = dialled.filter((leg) => leg.answered || leg.acknowledged).length;
+        const presses = pressed === 0 ? 'No press of 1 has been recorded.' : pressed === 1 ? '1 press of 1 has been recorded.' : `${pressed} presses of 1 have been recorded.`;
+        return `KopiChat treated this call as an emergency and dialled ${who}. So far, ${answered} of ${n} alert ${n === 1 ? 'call' : 'calls'} ${answered === 1 ? 'was' : 'were'} answered. ${presses}`;
       }
       if (p.endedBy === 'gateway_error' || p.endedBy === 'stream_dropped') return 'The call dropped because of a technical problem on our side.';
       if (p.endedBy === 'silent_after_greeting' || p.endedBy === 'stopped_responding') {

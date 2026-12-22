@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAccount } from '../account';
 import { ApiError, requestJson } from '../api';
 import { useAuth } from '../auth';
-import { formatManualCallStatus, isManualCallActive, shouldKeepFollowing, type CallProgress } from '../callNow';
+import { formatManualCallStatus, isManualCallActive, pollDecision, type CallProgress } from '../callNow';
 import { formatSgPhone } from '../format';
 
 const POLL_MS = 3000;
@@ -24,17 +24,24 @@ export function CallNowButton({ residentId, name, phone, busyCallId }: { residen
     if (!callId) return;
     let stop = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let endedAt: number | null = null;
+    // The follow window runs on the monotonic clock, from when the call is first seen ended.
+    let terminalSince: number | null = null;
+    let last: CallProgress | null = null;
+    const schedule = () => {
+      const d = pollDecision(last, performance.now(), terminalSince);
+      terminalSince = d.terminalSince;
+      if (d.keep) timer = setTimeout(() => void poll(), POLL_MS);
+    };
     const poll = async () => {
       try {
         const p = await requestJson<CallProgress>(`/api/residents/${residentId}/calls/${callId}`, await token());
         if (stop) return;
+        last = p;
         setProgress(p);
-        if (!isManualCallActive(p.status) && endedAt === null) endedAt = Date.now();
-        if (shouldKeepFollowing(p, Date.now(), endedAt)) timer = setTimeout(() => void poll(), POLL_MS);
       } catch {
-        if (!stop) timer = setTimeout(() => void poll(), POLL_MS);
+        if (stop) return;
       }
+      schedule();
     };
     void poll();
     return () => {
