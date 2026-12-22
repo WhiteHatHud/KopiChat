@@ -212,6 +212,19 @@ describe('case page signals', () => {
     expect(s.unchecked).toBeUndefined();
   });
 
+  it('takes reach from the server when it is there: a dropped stream does not count as talking', () => {
+    const s = deriveCaseSignals(detail([
+      call('2026-10-13T02:00:00.000Z', 'completed', { reach: 'service_fault' } as Partial<Call>),
+      call('2026-10-12T02:00:00.000Z', 'completed', { reach: 'reached' } as Partial<Call>),
+    ]), now);
+    expect(s.reach).toEqual({ lastReachedAt: '2026-10-12T02:00:00.000Z', missedDays: 1, ourFault: true });
+  });
+
+  it('reads a response without reach exactly as before, by status', () => {
+    const s = deriveCaseSignals(detail([call('2026-10-12T02:00:00.000Z', 'completed')]), now);
+    expect(s.reach?.lastReachedAt).toBe('2026-10-12T02:00:00.000Z');
+  });
+
   it('skip today until its call has happened, and stop at a day without attempts', () => {
     const pending = deriveCaseSignals(detail([call('2026-10-12T02:00:00.000Z', 'no_answer'), call('2026-10-13T02:00:00.000Z', 'scheduled')]), now);
     expect(pending.reach).toEqual({ lastReachedAt: null, missedDays: 1, ourFault: false });

@@ -288,6 +288,7 @@ export interface CaseDetail {
     id: string;
     startedAt: string;
     status: string;
+    reach?: 'reached' | 'missed' | 'service_fault' | 'pending';
     trigger?: 'staff' | null;
     requestedBy?: string | null;
     durationSec: number | null;

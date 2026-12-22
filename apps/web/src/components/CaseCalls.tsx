@@ -204,7 +204,7 @@ export function CaseCalls({ calls, now, quotedCallIds, resident }: { calls: Call
   const [all, setAll] = useState(false);
   const sorted = [...calls].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const shown = all ? sorted : sorted.slice(0, SHOWN);
-  const talked = calls.filter((c) => c.status === 'completed').length;
+  const talked = calls.filter((c) => c.reach ? c.reach === 'reached' : c.status === 'completed').length;
 
   return (
     <section className="card stack case-calls" aria-labelledby={headingId}>

@@ -292,20 +292,24 @@ function pickDomains(domains: Record<string, DomainState>): DomainStates {
  * when they connected.
  */
 function caseReach(calls: readonly CaseCall[], now: Date): ReachSummary {
-  const daily = calls.filter((c) => c.trigger !== 'staff' || c.status === 'completed');
-  const lastReachedAt = daily.filter((c) => c.status === 'completed').map((c) => c.startedAt).sort().at(-1) ?? null;
+  // `reach` is the API's reading of each call. A response without it is read by status, as before.
+  const reached = (c: CaseCall) => (c.reach ? c.reach === 'reached' : c.status === 'completed');
+  const unreached = (c: CaseCall) => (c.reach ? c.reach === 'missed' || c.reach === 'service_fault' : c.status === 'no_answer' || c.status === 'failed');
+  const ourSide = (c: CaseCall) => c.reach === 'service_fault' || c.status === 'failed';
+  const daily = calls.filter((c) => c.trigger !== 'staff' || reached(c));
+  const lastReachedAt = daily.filter(reached).map((c) => c.startedAt).sort().at(-1) ?? null;
   const today = localDate(now);
   let missedDays = 0;
   let ourFault = false;
   for (let back = 0; ; back++) {
     const onDay = daily.filter((c) => localDate(new Date(c.startedAt)) === shiftDate(today, -back));
-    if (onDay.some((c) => c.status === 'completed')) break;
-    const missed = onDay.filter((c) => c.status === 'no_answer' || c.status === 'failed').sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    if (onDay.some(reached)) break;
+    const missed = onDay.filter(unreached).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     if (!missed.length) {
       if (back === 0) continue;
       break;
     }
-    if (missedDays === 0) ourFault = missed.at(-1)!.status === 'failed';
+    if (missedDays === 0) ourFault = ourSide(missed.at(-1)!);
     missedDays++;
   }
   return { lastReachedAt, missedDays, ourFault };

@@ -11,6 +11,7 @@ export interface CallProgress {
   durationSec: number | null;
   endedBy: string | null;
   failureCode: string | null;
+  emergencyLegs?: { role: 'staff' | 'family'; outcome: string | null; answered: boolean; acknowledged: boolean }[];
 }
 
 /** While a call is in one of these, the button keeps following it. */
@@ -50,11 +51,19 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
       return reason ?? 'The call could not be made.';
     }
     case 'completed':
-      // Nothing records whether anyone pressed 1, so this must not say that someone joined.
       if (p.endedBy === 'emergency') {
+        if (p.emergencyLegs?.length) {
+          // Picking up and pressing 1 are different facts: a voicemail picks up, and only a press is a person joining.
+          const n = p.emergencyLegs.length;
+          const answered = p.emergencyLegs.filter((leg) => leg.answered).length;
+          const joined = p.emergencyLegs.filter((leg) => leg.acknowledged).length;
+          const picked = `${answered} of ${n} alert ${n === 1 ? 'call was' : 'calls were'} answered`;
+          const pressed = joined ? `${joined} pressed 1 to join` : 'nobody has pressed 1 to join';
+          return `KopiChat treated this call as an emergency and phoned care staff and next-of-kin. ${picked}; ${pressed}.`;
+        }
         return 'KopiChat treated this call as an emergency and phoned care staff and next-of-kin. Open the case to see who was alerted.';
       }
-      if (p.endedBy === 'gateway_error') return 'The call dropped because of a technical problem on our side.';
+      if (p.endedBy === 'gateway_error' || p.endedBy === 'stream_dropped') return 'The call dropped because of a technical problem on our side.';
       if (p.endedBy === 'silent_after_greeting' || p.endedBy === 'stopped_responding') {
         return `The call connected, but ${name} did not speak with KopiChat.`;
       }

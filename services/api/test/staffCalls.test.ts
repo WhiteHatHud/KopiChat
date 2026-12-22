@@ -139,6 +139,46 @@ describe('asking KopiChat to call now', () => {
     expect((await ctx.callNow()).json()).toEqual({ callId: '2026-10-01-now-2', status: 'requested' });
   });
 
+  describe('the request hold and ADR 0008 (staff call refused at placement)', () => {
+    const refused = () =>
+      call({
+        id: '2026-10-01-now-1',
+        status: 'failed',
+        trigger: 'staff',
+        requestedBy: 'staff-1',
+        durationSec: undefined,
+        failure: { code: 'not_connectable', message: 'The call could not be connected', retryable: false },
+      });
+
+    it('refuses a second request inside the hold window, names the first call, and queues one task', async () => {
+      const ctx = await seeded();
+      expect((await ctx.callNow()).statusCode).toBe(202);
+      const again = await ctx.callNow('otherStaff');
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ reason: 'call_in_progress', callId: '2026-10-01-now-1' });
+      expect(ctx.queue.tasks).toHaveLength(1);
+    });
+
+    it('accepts a new request once telephony has marked the call not_connectable and released the line', async () => {
+      const ctx = await seeded();
+      await ctx.callNow();
+      await ctx.store.addCalls([refused()]);
+      await ctx.endCall(); // releaseSeniorLine in services/telephony/src/calls.ts
+      const next = await ctx.callNow();
+      expect(next.statusCode).toBe(202);
+      expect(next.json()).toEqual({ callId: '2026-10-01-now-2', status: 'requested' });
+    });
+
+    it('still refuses until the line is released: the hold is the only thing that frees it early, not the failure record', async () => {
+      // Intended: the failed call alone does not free the line. Telephony does that in the same step
+      // (releaseSeniorLine); if it did not, the request hold (STAFF_REQUEST_HOLD_MS) lapses by itself.
+      const ctx = await seeded();
+      await ctx.callNow();
+      await ctx.store.addCalls([refused()]);
+      expect((await ctx.callNow()).statusCode).toBe(409);
+    });
+  });
+
   it('still spaces out a call that rang and was not answered', async () => {
     const ctx = await seeded();
     await ctx.callNow();

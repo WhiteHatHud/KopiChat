@@ -1,0 +1,62 @@
+# Workstream C implementation handoff (2026-12-22)
+
+## Branch and base
+
+- Worktree: `/home/nitecry7/.t3/worktrees/KopiChat/t3-225cc270-761834eed6028b52`
+- Branch: `t3/call-outcome-consistency-1`
+- Base commit: `fad9b75` (integrated `faheem`)
+- Scope: the owner-approved list in [the proposal](2026-12-21-workstream-c-call-outcome-consistency.md). Nothing under `services/telephony`, `voice-gateway`, `notifier`, `analyzer`, `packages/store` or `infra` was touched.
+
+## What changed
+
+- **API `reach`** (`services/api/src/views.ts`, exported `callReach`): every call on the case detail carries `reach`: `pending` (scheduled or in progress), `reached`, `service_fault`, or `missed`. It is `classifyMissedAttempt` and nothing else, so a call that ended `stream_dropped` or `gateway_error` is `service_fault` even though its status is `completed`. All existing fields are kept.
+- **Agreement with the existing API logic (verified, `views.ts`):** `presentMissedCheckIns` counts a call as reached only when `classifyMissedAttempt(...) === null && status === 'completed'`, and `summarizeMissedCheckIn` and the family `familyConnected` use the same classifier. `reach === 'reached'` is exactly that condition. No disagreement, so no API logic changed; a test pins the agreement on a dropped stream.
+- **Web** (`apps/web/src/signals.ts`, `components/CaseCalls.tsx`, `types.ts`): `caseReach` and "Talked in" read `reach`. Responses without `reach` are read by status as before. Fix over the earlier patch: the missed-day loop previously only counted `no_answer`/`failed` calls as misses, so a lone dropped stream (reach `service_fault`, status `completed`) produced zero missed days and no our-fault flag while the API's unreached list called it a system fault. It now counts `missed`/`service_fault` as misses, and our-fault is `service_fault` or `failed`.
+- **Call Now wording** (`apps/web/src/callNow.ts`): `stream_dropped` uses the technical-fault sentence.
+- **Emergency legs on Call Now** (`presentManualCallStatus`, staff-only route): `emergencyLegs: [{ role, outcome, answered, acknowledged }]`, present only when the call has legs. `answered` is `answeredAt` set, `acknowledged` is `acknowledgedAt` set; no number, name, address or provider id. Text: "… 1 of 2 alert calls were answered; nobody has pressed 1 to join." or "… ; 1 pressed 1 to join." No legs or an older response: today's sentence, unchanged. The family dashboard does not gain it.
+- **Docs:** README status row, `docs/CONSENT_AND_PRIVACY.md` section 3.
+
+## Failing-first evidence
+
+Source files (`views.ts`, `signals.ts`, `callNow.ts`, `CaseCalls.tsx`, `types.ts`) were restored to `fad9b75` with `git show`, the tests run, then the modified files copied back and re-run.
+
+| Test | On base |
+| --- | --- |
+| callOutcome: reached, completed and resident spoke | FAILED (`reach` missing) |
+| callOutcome: `stream_dropped` is `service_fault` | FAILED |
+| callOutcome: `gateway_error` is `service_fault` | FAILED |
+| callOutcome: `no_answer` is `missed` | FAILED |
+| callOutcome: scheduled / in progress is `pending` | FAILED |
+| callOutcome: agrees with the unreached list | FAILED (`[undefined]` vs `['service_fault']`) |
+| callOutcome: answered vs pressed 1 | FAILED (`emergencyLegs` undefined) |
+| callOutcome: acknowledged only where `acknowledgedAt` set | FAILED |
+| callOutcome: no `emergencyLegs` with none | characterisation (passes on base) |
+| callOutcome: no phone number, name, provider id in the response | characterisation on base; guards the new field |
+| callOutcome: family dashboard has no `emergencyLegs` | characterisation |
+| callNow: `stream_dropped` wording | FAILED (got "Call ended. Its notes appear…") |
+| callNow: answered not joined / counts pressed 1 (2 tests) | FAILED |
+| callNow: no legs / empty legs keep today's text | characterisation |
+| signals: server `reach` drives missed days and our-fault | FAILED |
+| signals: no `reach` reads by status | characterisation |
+| staffCalls: hold window, `not_connectable` retry, unreleased line (3 tests) | characterisation (see cooldown) |
+
+## Staff-call cooldown (ADR 0008): no bug
+
+`app.ts` (`POST /api/residents/:id/calls`): a request inside the hold window is refused 409 `call_in_progress` while `callSlot` is held (`isLineOccupied`); once the line is free but inside the cooldown it is 429, unless the last call has a `failure` (`lastFaulted`), which skips the cooldown. Telephony's `not_connectable` sets `failure` and releases the line, so a new request is accepted. Tests pin all three. One intended behaviour worth knowing: a `not_connectable` record alone does not free the line; the release in telephony does, and otherwise the hold lapses by itself (`STAFF_REQUEST_HOLD_MS`).
+
+## Verification
+
+- `npm run check`: 112 files passed, 1 skipped; **1,761 tests passed, 36 skipped** (base 1,742 plus 19 new).
+- `npm run build`: passed. `npm run build -w @kopichat/web`: passed (existing chunk-size warning). `git diff --check`: clean.
+
+## Decisions and limitations
+
+- Only `reach: 'pending'` keeps the old "not counted" reading in web; the loop still skips today when nothing has finished.
+- `latestCallAt` and the wellbeing domains in `deriveCaseSignals` still pick the latest `status === 'completed'` call. Out of the approved scope; a dropped stream has no wellbeing notes anyway.
+- The "Talked in" count in `CaseCalls.tsx` is a component expression with no component test harness in the web workspace; it is covered only by typecheck and the build.
+- `emergencyLegs` is reported as the persisted leg state; legs ending `completed` after a press show as acknowledged only if the voice-gateway wrote `acknowledgedAt`.
+- Independent review (AGENTS.md section 6) is outstanding. The change touches alert-adjacent staff views and PDPA-adjacent output, so give a reviewer the diff, not this summary.
+
+## Resume
+
+Read `AGENTS.md`, this file, then `git log` and `git status`. Run `npm ci --ignore-scripts`, then `npm run check`. Remaining: independent review, then owner approval to merge into `faheem`.

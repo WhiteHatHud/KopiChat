@@ -219,6 +219,19 @@ const attemptOf = (c: CallRecord): CheckInAttempt => ({
   ...(c.failure?.code ? { failureCode: c.failure.code } : {}),
 });
 
+/**
+ * Whether anyone spoke with the senior on this call, by the one rule the unreached list and the
+ * family view also use (`classifyMissedAttempt`): a call that ended `stream_dropped` or
+ * `gateway_error` is not a conversation that was held, whatever its status says.
+ */
+export type CallReach = 'reached' | 'missed' | 'service_fault' | 'pending';
+
+export function callReach(c: CallRecord): CallReach {
+  if (c.status === 'scheduled' || c.status === 'in_progress') return 'pending';
+  const miss = classifyMissedAttempt(attemptOf(c));
+  return miss === null ? 'reached' : miss === 'service_fault' ? 'service_fault' : 'missed';
+}
+
 function triedSentence(attempts: number, lastReached: string | null): string {
   const n = attempts === 1 ? 'Called once.' : `Called ${attempts} times.`;
   return lastReached ? `${n} Last talked on ${lastReached}.` : `${n} No call has connected in ${UNREACHED_LOOKBACK_DAYS} days.`;
@@ -394,6 +407,7 @@ export function presentManualCallStatus(callId: string, c: CallRecord | null, r:
     durationSec: c.durationSec ?? null,
     endedBy: c.conversation?.endedBy ?? null,
     failureCode: c.failure?.code ?? null,
+    ...(c.emergency?.legs ? { emergencyLegs: c.emergency.legs.map((leg) => ({ role: leg.recipient, outcome: leg.outcome ?? null, answered: Boolean(leg.answeredAt), acknowledged: Boolean(leg.acknowledgedAt) })) } : {}),
   };
 }
 
@@ -482,10 +496,12 @@ export function presentCaseDetail(
     calls: shown.map((x) => {
       const media = states.get(x.id) ?? checkCallMediaExpiry(x, retention, now);
       const transcript = media.expired ? [] : (x.transcript ?? []);
+      const reach = callReach(x);
       return {
         id: x.id,
         startedAt: x.startedAt,
         status: x.status,
+        reach,
         trigger: x.trigger ?? null,
         requestedBy: x.requestedBy ?? null,
         durationSec: x.durationSec ?? null,
