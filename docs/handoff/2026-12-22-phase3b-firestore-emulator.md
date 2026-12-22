@@ -27,10 +27,11 @@ npm run build   # needed once before test:emulator: the infra-script tests impor
 | --- | --- |
 | Baseline 1, `npm run test:emulator` unchanged, no `dist/` | 16 failed, 1811 passed (1827). 10 in `migrateOrganizations.test.ts` (infra scripts import `packages/*/dist`, not built yet), 6 in `voice-gateway/test/app.test.ts` |
 | Baseline 2, after `npm run build` | 6 failed, 1821 passed (1827). The 6 are all `voice-gateway/test/app.test.ts` ("Unexpected server response: 400" from the WebSocket upgrade) |
-| `voice-gateway` file alone, no emulator, before my changes | the same 6 fail, so they are pre-existing and unrelated to Firestore. **Not fixed**, as instructed |
+| `voice-gateway` file alone, no emulator | the same 6 fail. **Correction (orchestrator):** they are not pre-existing on `faheem` (`d0a5297` passes all 7). Installing `firebase-tools` (which needs `ws ^8.23.0`) raised the hoisted `ws` from 8.22.0 to 8.23.4. `ws` 8.23 compares `Sec-WebSocket-Version` as a string, while `@fastify/websocket` 11.3.1 `injectWS` sends the number `13`, so the test-only injected handshake got 400. Real HTTP upgrades send strings and are unaffected. Fixed by updating `@fastify/websocket` to 11.3.8 within the existing `^11.3.1` range (lockfile only), whose `injectWS` sends `'13'` |
 | Final `npm run test:emulator` | 6 failed (the same 6), 1855 passed (1861); 115 of 116 files pass |
 | Final `npm run test:emulator:store` | 4 files, 80 passed, 0 failed (~71 s) |
 | Final `npm run check` (no emulator) | typecheck clean; 6 failed (the same 6), 1797 passed, 58 skipped (1861) |
+| After the `@fastify/websocket` 11.3.8 lockfile fix, `npm run check` | 113 files passed, 3 skipped; 1803 passed, 0 failed, 58 skipped (1861). `npm run build` clean |
 | `npm run build`, `git diff --check` | clean |
 
 Skipped in `npm run check`: 36 before (README figure), 58 now. The 22 new gated tests are 10 shared contract tests run on `FirestoreStore`, 7 in `contention.emulator.test.ts` and 5 in `afterStream.emulator.test.ts`.
@@ -68,14 +69,14 @@ The product code already implements these behaviours, so the new tests passed on
 
 ## Verified versus assumed
 
-Verified (run): everything in the Scenarios table passes on the emulator; the guard rejects non-local hosts and real project ids; both stores agree on candidate selection and ordering; the pre-existing 6 voice-gateway failures are unrelated.
+Verified (run): everything in the Scenarios table passes on the emulator; the guard rejects non-local hosts and real project ids; both stores agree on candidate selection and ordering; the 6 voice-gateway failures came from this branch's `ws` upgrade and are fixed (see Counts).
 Assumed: behaviour on real Firestore (indexes, retry exhaustion, lock fairness); that the emulator's `__name__` ordering equals production's (documented for Firestore in `signalClaims.ts`, matched by the emulator here).
 
 ## Next steps
 
 1. Independent review of the diff (AGENTS.md section 6): telephony decision and alert routing tests.
 2. Owner-approved, non-production Firestore run for index verification (plan section 3, step I1) and a controlled contention run.
-3. Fix or triage the 6 failing `voice-gateway/test/app.test.ts` tests (WebSocket upgrade returns 400); they fail with or without the emulator.
+3. Done: the 6 `voice-gateway/test/app.test.ts` failures are fixed by the `@fastify/websocket` 11.3.8 lockfile update (see Counts). Re-run `npm run test:emulator` after merge to confirm the combined count.
 4. Correct the "no emulator suite" wording in the Phase 2 handoff and ADR 0008:264, and update the test counts in the README table (see plan section 0).
 
 ## Resume instructions
