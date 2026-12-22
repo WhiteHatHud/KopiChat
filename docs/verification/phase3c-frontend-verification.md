@@ -2,7 +2,7 @@
 
 Date: 2026-12-22. Base: `d0a5297` (`faheem`). Branch: `t3/phase3c-frontend-verification`.
 
-**Result: 1 defect (row status chip, scenario 3). Everything else passed.** No production code was changed.
+**Result: all scenarios pass.** The run found one defect (D1, the case row chip), fixed in the same branch and re-verified; the nit N1 is fixed too.
 
 ## Method
 
@@ -18,7 +18,7 @@ Date: 2026-12-22. Base: `d0a5297` (`faheem`). Branch: `t3/phase3c-frontend-verif
 | 1 | Case A: reached, missed, service fault, pending mix (7 calls) | "Talked in 1 of 7"; Calls indicator "Call failed (our side)" | "Talked in 1 of 7"; "Calls: Call failed (our side)" | `case-a-calls.png` | pass |
 | 2 | Case B: three misses (no answer, no answer, carrier failure), then reached | "Talked in 2 of 5"; "No call for 3 days"; not our fault | "Talked in 2 of 5"; "Calls: No call for 3 days" | `case-b-calls.png` | pass |
 | 2b | Case C: reached today | "Talked in 3 of 3"; "Reached today" | as expected | (text only) | pass |
-| 3 | Row status chip for a call that ended `stream_dropped` / `gateway_error` (status `completed`) | Not shown as "Talked": the same screen counts it as not reached | Row says **"Talked"** (Yesterday 0:08, 18 Dec 0:03) while the header says "Talked in 1 of 7" | `case-a-calls.png` | **FAIL (defect D1)** |
+| 3 | Row status chip for a call that ended `stream_dropped` / `gateway_error` (status `completed`) | Not shown as "Talked": the same screen counts it as not reached | First run: row said "Talked" while the header said "Talked in 1 of 7" (D1). After the fix: "Could not connect" (system chip) on both rows (Yesterday 0:08, 18 Dec 0:03); the reached 19 Dec row still says "Talked" | `case-a-calls.png` (after the fix) | pass after fix (D1) |
 | 3b | Pending, missed, failed rows | "In progress", "No answer", "Could not connect" | as expected; staff-call miss does not add a missed day | `case-a-calls.png` | pass |
 | 4 | Call Now, `stream_dropped` | "The call dropped because of a technical problem on our side." | exact text | `callnow-dropped.png` | pass |
 | 5a | Emergency completed, `nobodyRung` | "KopiChat treated this call as an emergency. Open the case for alert details." | exact text | text capture | pass |
@@ -32,7 +32,7 @@ Date: 2026-12-22. Base: `d0a5297` (`faheem`). Branch: `t3/phase3c-frontend-verif
 | 5i | In progress, `nobodyRung` | "...could not reach any care contact automatically; open the case." | exact text | `callnow-wip-nobody.png` | pass |
 | 5j | In progress, one answered and settled, none pressed | "...So far, 1 of 2 alert calls was answered. No press of 1 has been recorded." (no "alerting") | exact text | text capture | pass |
 | 5k | In progress, answered leg still open with a press | "alerting care contacts" while a leg is unsettled | exact text | text capture | pass |
-| 5l | Completed, leg still ringing | last recorded state, "0 of 1 alert call were answered" | text as designed (see nit N1) | text capture | pass |
+| 5l | Completed, leg still ringing | last recorded state, "0 of 1 alert call was answered" | exact text after the N1 fix (was "were" in the first run) | text capture | pass |
 | 6 | Family dashboard (17 fixture seniors incl. the emergency ones), rendered page and every `/api/family/*` response | No `emergencyLegs`, `emergencyNobodyRung`/`nobodyRung`, `reach`, `acknowledged`, `placed`, `settled`, `providerCallId` keys; no leg, resident or next-of-kin number | No such key anywhere (recursive key check); no `+65 9000...` number in any payload or page. Dropped-stream and missed calls are `connected: false`; the pending call is not listed. The only phone is `staff.phone`, the care team's own line behind "Call the care team" (existing, views.ts:821) | `family-dashboard-emergency.png` | pass (see note N2) |
 | 7a | Ended call, all legs settled | Polling stops at once | 0 further requests in 60 s | script output | pass |
 | 7b | Ended call, leg stays unsettled | Follows about 2 minutes, then stops | 3 s cadence, last request at 116 s, none in the next 84 s | script output | pass |
@@ -46,11 +46,11 @@ Evidence PNGs: `docs/verification/evidence/phase3c/` (10 files, all fictional da
 
 ## Defect
 
-**D1 (apps/web, not fixed here).** `apps/web/src/components/CaseCalls.tsx`: `CallRow` takes its chip from `formatCallStatus(call.status)` and `CALL_SEVERITY[call.status]`, and never reads `call.reach`. A call that ended `stream_dropped` or `gateway_error` has status `completed`, so its row shows a green "Talked" chip (and "No notes for this call."), while "Talked in N of M" in the same card and the Calls indicator already treat it as a service fault. Repro: case page for `p3c-reach-a`, Calls card, rows "Yesterday" (0:08) and "18 Dec" (0:03). Evidence: `case-a-calls.png`. Suggested fix (for the owner of `apps/web`): when `reach` is `service_fault`, show a "Technical problem" chip with the `system` severity, and add a `CaseCalls` test or story.
+**D1 (fixed).** `CaseCalls.tsx` took the row chip from `status` alone, so a call that ended `stream_dropped` or `gateway_error` (status `completed`) showed a green "Talked" chip while "Talked in N of M" and the Calls indicator counted it as a fault. The chip is now decided by the exported pure function `callRowChip` (`apps/web/src/callRow.ts`, tested in `apps/web/test/callRow.test.ts`): `reach: 'service_fault'` uses the existing "Could not connect" label and `system` severity, the same as a failed call; every other case, and a response with no `reach`, reads by status as before. "No notes for this call." was kept for such a row because it says nothing about what was or was not said. Re-run result: rows 'Yesterday 0:08' and '18 Dec 0:03' read "Could not connect"; all other results unchanged (see the table).
 
 ## Notes and nits
 
-- **N1.** "0 of 1 alert call were answered": the "was/were" choice treats 0 as plural. Wording only.
-- **N2.** The family payload carries `staff.phone` by design. The brief's "no phone numbers" is read as: no alert-leg, resident or next-of-kin numbers. Say so if the owner wants the care-team line hidden too.
+- **N1 (fixed).** "0 of 1 alert call were answered" now reads "was" (`alertCounts` in `callNow.ts`; `was` when there is one call or one answered, otherwise `were`, so "0 of 2 alert calls were answered" is unchanged).
+- **N2 (intended, no change).** The family payload carries `staff.phone`, the care team's own line behind "Call the care team". `docs/CONSENT_AND_PRIVACY.md` section 3 directs families to "the contact details shown on the family dashboard" (owner confirmed 2026-12-22 that this is intended). "No phone numbers" therefore means no alert-leg, resident or next-of-kin numbers, and none appeared.
 - The Residents page polls every held call at the same time. That is how the fixture shows many states on one page, not a product scenario.
 - Not covered: a real Twilio callback, the 45 s ring timeout, or a press of 1 arriving after the window (documented best effort in the implementation handoff).

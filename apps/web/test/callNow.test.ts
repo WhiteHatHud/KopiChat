@@ -62,6 +62,7 @@ describe('following a call staff asked for', () => {
       expect(done([leg('staff', { answered: true, acknowledged: true }), leg('family', { answered: true, acknowledged: true })])).toContain('2 presses of 1 have been recorded.');
       expect(done([leg('staff', { answered: true, acknowledged: true })])).toContain('So far, 1 of 1 alert call was answered. 1 press of 1 has been recorded.');
       expect(done([leg('staff'), leg('family')])).toContain('0 of 2 alert calls were answered.');
+      expect(done([leg('staff')])).toContain('0 of 1 alert call was answered.');
     });
 
     it('never reports a press of 1 on a call it counts as unanswered', () => {
