@@ -103,11 +103,12 @@ Final mapping, also in the comment on `presentEmergencyLeg` (`services/api/src/v
 | claimed (`claimedAt`), a transfer is dialling it | no | no | no | no |
 | refused for a demo destination (`error`, not retryable) | no | yes | no | no |
 | provider rejected, retryable, not redialled yet | no | no | no | no |
-| `failed` with no id, `ringingAt` or `answeredAt` | no | yes | no | no |
+| `failed` with no id, no `ringingAt`, no `answeredAt` and no `acknowledgedAt` | no | yes | no | no |
 | `failed` with an id or `ringingAt` | yes | yes | no | no |
 | `failed` with `answeredAt` | yes | yes | yes | no |
+| `failed` with `acknowledgedAt` (a press needs a connected call) | yes | yes | yes | yes |
 | `accepted`, `ringing` | yes | no | no | no |
-| `answered` | yes | no | yes | by `acknowledgedAt` |
+| `answered`, even without `answeredAt` (round 3) | yes | no | yes | by `acknowledgedAt` |
 | `completed` | yes | yes | yes (even without `answeredAt`) | by `acknowledgedAt` |
 | `no_answer`, `busy`, `canceled` | yes | yes | no | no |
 | any leg with `acknowledgedAt` | yes | by outcome | yes | yes |
@@ -121,3 +122,17 @@ Final mapping, also in the comment on `presentEmergencyLeg` (`services/api/src/v
 ### Failing-first (round 2)
 
 `views.ts`, `callNow.ts`, `CallNowButton.tsx` restored to `343f238`: 16 of 37 failed in `callOutcome.test.ts` and `callNow.test.ts` (21 passed). Failed: neutral and in-progress wording, answered/press wording, singular "was", roles dialled, no-evidence wording, window with unset legs, `pollDecision` (3), press implies answered, failed leg placement, ringingAt/answeredAt dialled, retryable unsettled, nobodyRung exposed. Characterisation (passes before): family dashboard, press only from `acknowledgedAt`, completed counts as answered, claimed/refused legs.
+
+## Review round 3
+
+- **G1, exactly what is bounded.** `pollDecision(state, now)` (`apps/web/src/callNow.ts`) is a pure function the component calls when it schedules the next request **and again when the 3 s timer fires**, so no request starts after the window or the error bound has passed. State is `{ last, terminalSince, errors }`.
+  - *Ended call:* followed only while an alert can still change (legs unwritten, or a leg not settled), and only for `FOLLOW_ALERTS_MS` = 2 minutes from the first time it was seen ended (`performance.now()`), checked at schedule and at fire. A call that ended with nothing pending stops at once.
+  - *Errors:* `MAX_POLL_ERRORS` = 20 in a row (about a minute at 3 s) stop polling, whatever the call state, including every request failing before the first good response and repeated errors while the last good response showed an active call. A good response resets the count. At `fad9b75` the component retried errors for ever; that is kept up to the bound (an active call is not abandoned on a short outage), and the bound is new.
+  - *Not bounded:* an active call that keeps answering with an active status is followed for as long as it stays active, as at `fad9b75`; the in-flight request when the window ends is allowed to finish. The component itself (timers, `requestJson`) is not tested, only `pollDecision`.
+- **G2.** In progress with `emergencyNobodyRung`: "{name} may need help now. KopiChat could not reach any care contact automatically; open the case." The neutral completed text now ends "Open the case for alert details."
+- **G3.** `answered` is `answeredAt`, or outcome `answered` or `completed`, or `acknowledgedAt`. Test: an `answered` leg without `answeredAt`.
+- **G4.** The `failed`/unplaced row is stated as "no id, no `ringingAt`, no `answeredAt`, no `acknowledgedAt`"; a press makes a `failed` leg dialled and answered. The family characterisation test also asserts `emergencyNobodyRung` is absent and that the seeded call is on the family page (`calls` has length 1).
+
+### Failing-first (round 3)
+
+Source files restored to `7bf8c83`: 8 of 40 failed in `callOutcome.test.ts` and `callNow.test.ts` (32 passed): neutral completed wording, no-evidence wording, nobody-rung in-progress wording, four `pollDecision` tests (window start, no request after the window at fire time, error bound, bound value), and the outcome-only answered leg. Characterisation (passes on `7bf8c83`): the family test's new assertions.

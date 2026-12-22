@@ -45,13 +45,31 @@ export function shouldKeepFollowing(p: CallProgress, nowMs: number, terminalSinc
 }
 
 /**
- * One decision for every poll, whether the request worked or not. `last` is the newest good response
- * (null before any). A failed request is judged on the last response, so the window holds on errors too.
+ * Consecutive failed requests after which the button stops asking: about a minute at the 3 s cadence.
+ * Before this bound the component retried errors for ever (fad9b75); an active call still is retried
+ * until the bound, and an ended one only inside `FOLLOW_ALERTS_MS`.
  */
-export function pollDecision(last: CallProgress | null, nowMs: number, terminalSince: number | null): { keep: boolean; terminalSince: number | null } {
-  if (!last) return { keep: true, terminalSince };
-  const since = terminalSince ?? (isManualCallActive(last.status) ? null : nowMs);
-  return { keep: shouldKeepFollowing(last, nowMs, since), terminalSince: since };
+export const MAX_POLL_ERRORS = 20;
+
+export interface PollState {
+  /** The newest good response, or null before any. */
+  last: CallProgress | null;
+  /** performance.now() when the call was first seen ended. */
+  terminalSince: number | null;
+  /** Failed requests in a row; a good response resets it. */
+  errors: number;
+}
+
+/**
+ * One decision, taken when the next request is scheduled and again when its timer fires, so that no
+ * request starts after the window has expired or the error bound is reached. An error is judged on
+ * the last good response.
+ */
+export function pollDecision(s: PollState, nowMs: number): { keep: boolean; state: PollState } {
+  if (s.errors >= MAX_POLL_ERRORS) return { keep: false, state: s };
+  if (!s.last) return { keep: true, state: s };
+  const terminalSince = s.terminalSince ?? (isManualCallActive(s.last.status) ? null : nowMs);
+  return { keep: shouldKeepFollowing(s.last, nowMs, terminalSince), state: { ...s, terminalSince } };
 }
 
 const NOT_PLACED: Record<string, string> = {
@@ -76,6 +94,7 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
     case 'in_progress':
       // The conversation has ended as an emergency and the senior is on hold for the live bridge.
       if (p.endedBy === 'emergency') {
+        if (p.emergencyNobodyRung) return `${name} may need help now. KopiChat could not reach any care contact automatically; open the case.`;
         return `${name} may need help now. KopiChat is alerting care contacts to join the call.`;
       }
       return `KopiChat is on the call with ${name}.`;
@@ -90,7 +109,7 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
         // Only calls KopiChat dialled count, and the legs can still change, so this is the last recorded state.
         // Nothing is said about who was alerted without evidence of a dial (no legs, or nobody to dial).
         const dialled = p.emergencyLegs?.filter((leg) => leg.placed) ?? [];
-        if (!dialled.length) return 'KopiChat treated this call as an emergency. Open the case to see who was alerted.';
+        if (!dialled.length) return 'KopiChat treated this call as an emergency. Open the case for alert details.';
         const who = [dialled.some((l) => l.role === 'staff') && 'care staff', dialled.some((l) => l.role === 'family') && 'next-of-kin'].filter(Boolean).join(' and ');
         const n = dialled.length;
         // Picking up and pressing 1 are different facts, and a press is a keypress, never a confirmed join.

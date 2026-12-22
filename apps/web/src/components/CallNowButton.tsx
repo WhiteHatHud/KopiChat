@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAccount } from '../account';
 import { ApiError, requestJson } from '../api';
 import { useAuth } from '../auth';
-import { formatManualCallStatus, isManualCallActive, pollDecision, type CallProgress } from '../callNow';
+import { formatManualCallStatus, isManualCallActive, pollDecision, type CallProgress, type PollState } from '../callNow';
 import { formatSgPhone } from '../format';
 
 const POLL_MS = 3000;
@@ -24,22 +24,28 @@ export function CallNowButton({ residentId, name, phone, busyCallId }: { residen
     if (!callId) return;
     let stop = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // The follow window runs on the monotonic clock, from when the call is first seen ended.
-    let terminalSince: number | null = null;
-    let last: CallProgress | null = null;
+    // Every request is decided by `pollDecision`, both when it is scheduled and when its timer fires.
+    let state: PollState = { last: null, terminalSince: null, errors: 0 };
+    const decide = () => {
+      const d = pollDecision(state, performance.now());
+      state = d.state;
+      return d.keep;
+    };
     const schedule = () => {
-      const d = pollDecision(last, performance.now(), terminalSince);
-      terminalSince = d.terminalSince;
-      if (d.keep) timer = setTimeout(() => void poll(), POLL_MS);
+      if (decide()) timer = setTimeout(fire, POLL_MS);
+    };
+    const fire = () => {
+      if (!stop && decide()) void poll();
     };
     const poll = async () => {
       try {
         const p = await requestJson<CallProgress>(`/api/residents/${residentId}/calls/${callId}`, await token());
         if (stop) return;
-        last = p;
+        state = { ...state, last: p, errors: 0 };
         setProgress(p);
       } catch {
         if (stop) return;
+        state = { ...state, errors: state.errors + 1 };
       }
       schedule();
     };

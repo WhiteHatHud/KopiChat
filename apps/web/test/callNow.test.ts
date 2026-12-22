@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FOLLOW_ALERTS_MS, formatManualCallStatus, isManualCallActive, pollDecision, shouldKeepFollowing, type CallProgress } from '../src/callNow';
+import { FOLLOW_ALERTS_MS, formatManualCallStatus, isManualCallActive, MAX_POLL_ERRORS, pollDecision, type PollState, shouldKeepFollowing, type CallProgress } from '../src/callNow';
 
 const p = (overrides: Partial<CallProgress>): CallProgress => ({
   id: '2026-10-01-now-1',
@@ -49,7 +49,7 @@ describe('following a call staff asked for', () => {
     const done = (emergencyLegs: CallProgress['emergencyLegs'], more: Partial<CallProgress> = {}) =>
       formatManualCallStatus(p({ status: 'completed', endedBy: 'emergency', emergencyLegs, ...more }), 'Auntie Mei');
     const leg = (role: Leg['role'], o: Partial<Leg> = {}): Leg => ({ role, outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false, ...o });
-    const neutral = 'KopiChat treated this call as an emergency. Open the case to see who was alerted.';
+    const neutral = 'KopiChat treated this call as an emergency. Open the case for alert details.';
 
     it('reads as the last recorded state, keeps answered and pressed 1 apart, and never says joined', () => {
       const text = done([leg('staff', { outcome: 'answered', answered: true }), leg('family')]);
@@ -84,6 +84,12 @@ describe('following a call staff asked for', () => {
       expect(done(undefined)).toBe(neutral);
       expect(done([])).toBe(neutral);
       expect(done(undefined, { emergencyNobodyRung: true })).toBe(neutral);
+    });
+
+    it('does not promise an alert while the call is in progress and nobody could be dialled', () => {
+      const text = formatManualCallStatus(p({ status: 'in_progress', endedBy: 'emergency', emergencyNobodyRung: true }), 'Auntie Mei');
+      expect(text).toBe('Auntie Mei may need help now. KopiChat could not reach any care contact automatically; open the case.');
+      expect(text).not.toMatch(/alerting|joining|to join/);
     });
 
     it('does not name who is being alerted before placement is known', () => {
@@ -125,25 +131,34 @@ describe('following a call staff asked for', () => {
     });
   });
 
-  describe('each poll decision, success or error', () => {
-    const live = ({ legs: [{ role: 'staff', outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false }] });
-    const ended = () => p({ status: 'completed', endedBy: 'emergency', emergencyLegs: live.legs as CallProgress['emergencyLegs'] });
+  describe('each poll decision, when scheduling and when the timer fires', () => {
+    const rung = [{ role: 'staff' as const, outcome: 'ringing', answered: false, acknowledged: false, placed: true, settled: false }];
+    const ended = () => p({ status: 'completed', endedBy: 'emergency', emergencyLegs: rung });
+    const st = (o: Partial<PollState> = {}): PollState => ({ last: null, terminalSince: null, errors: 0, ...o });
 
     it('starts the window the first time an ended call is seen, and never restarts it', () => {
-      const first = pollDecision(ended(), 500, null);
-      expect(first).toEqual({ keep: true, terminalSince: 500 });
-      expect(pollDecision(ended(), 500 + FOLLOW_ALERTS_MS - 1, first.terminalSince)).toEqual({ keep: true, terminalSince: 500 });
-      expect(pollDecision(ended(), 500 + FOLLOW_ALERTS_MS, first.terminalSince).keep).toBe(false);
+      const first = pollDecision(st({ last: ended() }), 500);
+      expect(first).toEqual({ keep: true, state: st({ last: ended(), terminalSince: 500 }) });
+      expect(pollDecision(first.state, 500 + FOLLOW_ALERTS_MS - 1).keep).toBe(true);
+      expect(pollDecision(first.state, 500 + FOLLOW_ALERTS_MS).keep).toBe(false);
     });
 
-    it('applies the same window after a failed request, using the last good response', () => {
-      expect(pollDecision(ended(), 500 + 10_000, 500).keep).toBe(true);
-      expect(pollDecision(ended(), 500 + FOLLOW_ALERTS_MS + 3000, 500).keep).toBe(false);
+    it('refuses to start a request after the window has expired, even though it was scheduled inside it', () => {
+      const scheduled = pollDecision(st({ last: ended() }), 500 + FOLLOW_ALERTS_MS - 1000);
+      expect(scheduled.keep).toBe(true);
+      const firing = pollDecision({ ...scheduled.state, terminalSince: 500 }, 500 + FOLLOW_ALERTS_MS + 2000);
+      expect(firing.keep).toBe(false);
     });
 
-    it('keeps retrying while nothing has loaded yet, or the call is still active', () => {
-      expect(pollDecision(null, 9_999_999, null)).toEqual({ keep: true, terminalSince: null });
-      expect(pollDecision(p({ status: 'in_progress' }), 9_999_999, null)).toEqual({ keep: true, terminalSince: null });
+    it('keeps retrying errors for an active call or before the first response, up to the error bound', () => {
+      expect(pollDecision(st(), 1).keep).toBe(true);
+      expect(pollDecision(st({ last: p({ status: 'in_progress' }), errors: MAX_POLL_ERRORS - 1 }), 1).keep).toBe(true);
+      expect(pollDecision(st({ errors: MAX_POLL_ERRORS }), 1).keep).toBe(false);
+      expect(pollDecision(st({ last: p({ status: 'in_progress' }), errors: MAX_POLL_ERRORS }), 1).keep).toBe(false);
+    });
+
+    it('allows 20 consecutive errors, about a minute at the 3 s cadence', () => {
+      expect(MAX_POLL_ERRORS).toBe(20);
     });
   });
 });

@@ -93,6 +93,11 @@ describe('Call Now progress: emergency alert calls', () => {
     expect(body.emergencyLegs[0]).toMatchObject({ outcome: 'completed', answered: true, acknowledged: false });
   });
 
+  it('counts an answered outcome as answered even without answeredAt, since the answer timestamp can be missing', async () => {
+    const { body } = await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs: [placedLeg('staff', STAFF_LEG_TO, { outcome: 'answered' })] });
+    expect(body.emergencyLegs[0]).toMatchObject({ outcome: 'answered', answered: true, acknowledged: false, placed: true, settled: false });
+  });
+
   it('counts a recorded press of 1 as an answered call (a press needs one)', async () => {
     const { body } = await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs: [placedLeg('staff', STAFF_LEG_TO, { outcome: 'answered', acknowledgedAt: NOW.toISOString() })] });
     expect(body.emergencyLegs[0]).toMatchObject({ answered: true, acknowledged: true });
@@ -177,7 +182,10 @@ describe('Call Now progress: emergency alert calls', () => {
     ]);
     const res = await ctx.app.inject({ method: 'GET', url: '/api/family/residents/res-1/dashboard', ...ctx.as('familyPhone') });
     expect(res.statusCode).toBe(200);
+    // Not vacuous: the call itself is on the family's page.
+    expect(res.json().calls).toHaveLength(1);
     expect(res.body).not.toContain('emergencyLegs');
+    expect(res.body).not.toContain('emergencyNobodyRung');
     expect(res.body).not.toContain('acknowledged');
     expect(res.body).not.toContain(FAMILY_LEG_TO);
   });

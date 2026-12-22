@@ -387,13 +387,13 @@ export function presentIncompleteReviews(
  * | claimed (`claimedAt`), a transfer is dialling it                   | no     | no      |
  * | refused for a demo destination (`error`, not retryable)            | no     | yes     |
  * | provider rejected, retryable (`error` + `retryable`), not redialled | no     | no      |
- * | `failed` with no id, `ringingAt` or `answeredAt`                    | no     | yes     |
- * | `failed` with an id, `ringingAt` or `answeredAt`                    | yes    | yes     |
+ * | `failed` with no id, no `ringingAt`, no `answeredAt`, no `acknowledgedAt` | no | yes |
+ * | `failed` with an id, `ringingAt`, `answeredAt` or `acknowledgedAt`  | yes    | yes     |
  * | `accepted`, `ringing`, `answered`                                  | yes    | no      |
  * | `completed`, `no_answer`, `busy`, `canceled`                       | yes    | yes     |
  *
- * `answered`: `answeredAt` set, or outcome `completed` (the model defines it as an answered call that
- * ended, and its callback can arrive before the answer one), or `acknowledgedAt` set (pressing 1
+ * `answered`: `answeredAt` set, or outcome `answered` or `completed` (the model defines `completed` as
+ * an answered call that ended, and a callback can arrive before the one that stamps `answeredAt`), or `acknowledgedAt` set (pressing 1
  * needs a connected call, so a press is never shown against an unanswered call). Voicemail also
  * answers: this says a phone was picked up, nothing more.
  * `acknowledged`: `acknowledgedAt` only. It records a press of 1, not a confirmed conference join.
@@ -403,7 +403,7 @@ export function presentIncompleteReviews(
 const DIALLED_OUTCOMES: ReadonlySet<EmergencyLegOutcome> = new Set(['accepted', 'ringing', 'answered', 'completed', 'no_answer', 'busy', 'canceled']);
 
 export function presentEmergencyLeg(leg: EmergencyLeg) {
-  const answered = Boolean(leg.answeredAt) || Boolean(leg.acknowledgedAt) || leg.outcome === 'completed';
+  const answered = Boolean(leg.answeredAt) || Boolean(leg.acknowledgedAt) || leg.outcome === 'answered' || leg.outcome === 'completed';
   const placed = answered || Boolean(leg.providerCallId) || Boolean(leg.ringingAt) || (leg.outcome !== undefined && DIALLED_OUTCOMES.has(leg.outcome));
   return {
     role: leg.recipient,
