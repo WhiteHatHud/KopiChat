@@ -283,3 +283,15 @@ Engineer-days, one person, including review turnaround not counted:
 11. `firebase firestore:indexes` lists indexes and does not execute queries.
 12. The Admin SDK exposes Query Explain.
 13. The 36-test split (23 plus 13) was counted statically, not by running the suite.
+
+
+## 9. Results (Phase 3B, 2026-12-22)
+
+Run on the emulator only: `FIRESTORE_EMULATOR_HOST` on localhost, project ids `demo-kopichat*`, Java 25 on a per-command `PATH`, `firebase-tools` 16.0.1. Full detail, counts and evidence are in [the Phase 3B handoff](../handoff/2026-12-22-phase3b-firestore-emulator.md).
+
+**Deviations from this plan**
+- `firebase-tools` 16.0.1 needs Java 25. The runs used `PATH=/usr/lib/jvm/java-25-openjdk-amd64/bin:$PATH npm run test:emulator`; the system `java` stays on 21.
+- The contention tests are in `packages/store/test/emulator/contention.emulator.test.ts` and `services/telephony/test/emulator/afterStream.emulator.test.ts`, not as the T and C ids of section 2. They race fewer iterations than the 50 asked for in exit criterion 3 (4 to 8 rounds, 4 to 10 callers) because contention on the emulator is slow (3 to 4 s for 8 callers on one document). Abort counts: no transaction was rejected in any run.
+- Section 3 (index verification, step I1) was **not run** and is not claimed. The emulator does not enforce composite indexes.
+- The deterministic tests K-series were written as 10 shared contract tests (section 2.1 names differ). "Seen failing" was shown with a deliberately wrong expectation, once, on both stores (handoff, "Failing-first evidence").
+- The suite was green at the first run: no product bug was found, and no product code was changed.
