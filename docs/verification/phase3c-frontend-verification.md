@@ -6,16 +6,16 @@ Date: 2026-12-22. Base: `d0a5297` (`faheem`). Branch: `t3/phase3c-frontend-verif
 
 ## Method
 
-- `PREVIEW_FIXTURE=scripts/preview-fixtures/call-outcomes.mjs npm run preview:local` (in-memory store, fictional seniors named "Sample Alpha"... "Sample Quebec", numbers `+65 9000 01xx` / `+65 9000 09xx`; the preview has no outbound workers). Viewed as the preview's default staff owner; family pages use the preview's `demo-family` sign-in.
-- Browser: headless Chromium driven by Playwright (`scripts/preview-fixtures/verify-call-outcomes.mjs`). The Playwright MCP and Chrome DevTools MCP could not start (no Chrome at `/opt/google/chrome`), so a cached Chromium and an existing `playwright-core` from the npx cache were used from a script outside the repo. No dependency was added.
-- Polling checks use Playwright's fake clock (`page.clock`) and request interception (`page.route`) to inject 503s or flip leg state. Times below are fake-clock seconds, with about ±1 s resolution.
+- `PREVIEW_FIXTURE=scripts/preview-fixtures/call-outcomes.mjs npm run preview:local` (in-memory store, fictional seniors named "Sample Alpha"... "Sample Quebec", placeholder numbers `+65 9000 01xx` / `+65 9000 09xx`, which are synthetic and not claimed to be reserved; the preview has no outbound workers, so nothing can reach a provider). Viewed as the preview's default staff owner; family pages use the preview's `demo-family` sign-in.
+- Browser: headless Chromium driven by Playwright (`scripts/preview-fixtures/verify-call-outcomes.mjs`). The Playwright MCP and Chrome DevTools MCP could not start (no Chrome at `/opt/google/chrome`), so a cached Chromium and an existing `playwright-core` from the npx cache were used from a script outside the repo. No dependency was added. The browser is pointed at `127.0.0.1`; the script does not enforce loopback-only traffic.
+- The script asserts every result and exits non-zero on a failure; its full output is saved as `docs/verification/evidence/phase3c/verify-output.txt` (139 assertions, 0 failed), and the tables below cite it. Polling checks use Playwright's fake clock (`page.clock`) and request interception (`page.route`) to inject 503s or flip leg state. Times below are fake-clock seconds, with about ±1 s resolution.
 - Fixture residents: `p3c-reach-a/b/c` (each with a case) for the case page; `p3c-now-*` (each holding a live staff call slot, so Call Now on `/staff/residents` follows it).
 
 ## Results
 
 | # | Scenario | Expected | Observed | Evidence | Result |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Case A: reached, missed, service fault, pending mix (7 calls) | "Talked in 1 of 7"; Calls indicator "Call failed (our side)" | "Talked in 1 of 7"; "Calls: Call failed (our side)" | `case-a-calls.png` | pass |
+| 1 | Case A: reached, missed, service fault, pending mix (7 calls) | "Talked in 1 of 7"; Calls indicator "Call failed (our side)" | "Talked in 1 of 7"; "Calls: Call failed (our side)" (indicator text is in the script output; the screenshot crop is the Calls card only) | `case-a-calls.png`, `verify-output.txt` | pass |
 | 2 | Case B: three misses (no answer, no answer, carrier failure), then reached | "Talked in 2 of 5"; "No call for 3 days"; not our fault | "Talked in 2 of 5"; "Calls: No call for 3 days" | `case-b-calls.png` | pass |
 | 2b | Case C: reached today | "Talked in 3 of 3"; "Reached today" | as expected | (text only) | pass |
 | 3 | Row status chip for a call that ended `stream_dropped` / `gateway_error` (status `completed`) | Not shown as "Talked": the same screen counts it as not reached | First run: row said "Talked" while the header said "Talked in 1 of 7" (D1). After the fix: "Could not connect" (system chip) on both rows (Yesterday 0:08, 18 Dec 0:03); the reached 19 Dec row still says "Talked" | `case-a-calls.png` (after the fix) | pass after fix (D1) |
@@ -33,20 +33,27 @@ Date: 2026-12-22. Base: `d0a5297` (`faheem`). Branch: `t3/phase3c-frontend-verif
 | 5j | In progress, one answered and settled, none pressed | "...So far, 1 of 2 alert calls was answered. No press of 1 has been recorded." (no "alerting") | exact text | text capture | pass |
 | 5k | In progress, answered leg still open with a press | "alerting care contacts" while a leg is unsettled | exact text | text capture | pass |
 | 5l | Completed, leg still ringing | last recorded state, "0 of 1 alert call was answered" | exact text after the N1 fix (was "were" in the first run) | text capture | pass |
-| 6 | Family dashboard (17 fixture seniors incl. the emergency ones), rendered page and every `/api/family/*` response | No `emergencyLegs`, `emergencyNobodyRung`/`nobodyRung`, `reach`, `acknowledged`, `placed`, `settled`, `providerCallId` keys; no leg, resident or next-of-kin number | No such key anywhere (recursive key check); no `+65 9000...` number in any payload or page. Dropped-stream and missed calls are `connected: false`; the pending call is not listed. The only phone is `staff.phone`, the care team's own line behind "Call the care team" (existing, views.ts:821) | `family-dashboard-emergency.png` | pass (see note N2) |
-| 7a | Ended call, all legs settled | Polling stops at once | 0 further requests in 60 s | script output | pass |
-| 7b | Ended call, leg stays unsettled | Follows about 2 minutes, then stops | 3 s cadence, last request at 116 s, none in the next 84 s | script output | pass |
-| 7c | Ended call, legs settle at t=40 s | Stops after the settled response | last request at 41 s, none to 90 s | script output | pass |
-| 7d | Ended call, requests fail from t=10 s | Backs off, no request after the 2-minute window | gaps 3, 6, 12, 24, 30, 30 s (requests at 11, 13, 19, 31, 55, 85, 115); none after | script output | pass |
-| 7e | Active call, requests fail t=1 to 100 s | Backoff 3, 6, 12, 24, 30 s, capped; recovers at the first success; back to 3 s | requests at 2, 4, 10, 22, 46, 76, 106 (gaps 2*, 6, 12, 24, 30, 30); first success at 106, then 110, 113, 116... (3 s); status text reappears | script output | pass |
+| 6 | Family dashboard for all 17 fixture seniors: every `/api/family/residents/:id/dashboard` response is parsed and walked | No alert-leg, reach or staff-only key anywhere (`emergency`, `emergencyLegs`, `emergencyNobodyRung`, `nobodyRung`, `legs`, `role`, `outcome`, `answered`, `acknowledged`, `placed`, `settled`, `providerCallId`, `reach`, `endedBy`, `failureCode`, `trigger`, `requestedBy`, `owner`, ...); only the 9 expected top-level keys and the 8 expected call keys; `staff` is exactly name, phone, email; the only phone in any payload is `staff.phone`; the rendered page has no alert-leg wording or fixture number. For case A, by `startedAt` of the seeded call ids: dropped, no-answer, staff no-answer, gateway-error and failed are `connected: false`, the reached call is `true`, the pending call is not listed | all assertions hold (`family ...` lines in `verify-output.txt`); the only phone seen is `+6561230000`, the care team line (views.ts:821) | `verify-output.txt`, `family-dashboard-emergency.png` | pass (see note N2) |
+| 7a | Ended call, all legs settled | Polling stops at once | 0 further requests in 60 s | `verify-output.txt` | pass |
+| 7b | Ended call, leg stays unsettled | Follows about 2 minutes, then stops | 3 s cadence, 39 requests, last at 116 s, none in the next 84 s | `verify-output.txt` | pass |
+| 7c | Ended call, legs settle at t=40 s | Stops after the settled response | last request at 41 s, none to 90 s. The tile text does not change because a settled unanswered leg reads the same | `verify-output.txt` | pass |
+| 7d | Ended call, requests fail from t=10 s | Backs off, no request after the 2-minute window | error gaps 2*, 6, 12, 24, 30, 30 s; last request at 115 s; tile text unchanged through the errors (last good response kept) | `verify-output.txt` | pass |
+| 7e | Active call, requests fail t=1 to 100 s, recovery response has all legs settled | Backoff 3, 6, 12, 24, 30 s capped; recovers at the first success; 3 s cadence again; tile text changes only on the recovery response | gaps 2*, 6, 12, 24, 30, 30 s; first success at 106 s, then 110, 113, 116, 119; tile text sampled every second: "...is alerting care contacts to join the call." at 0 s, unchanged through every error, "...KopiChat’s alert calls were not answered; open the case." at 107 s | `verify-output.txt` | pass |
+| 7f | Call that has never loaded: requests fail t=0 to 40 s | No status text while it fails; text appears at the first success | text null at 0 s, appears at 44 s (first success at 43 s) | `verify-output.txt` | pass |
 
-\* The first gap reads 2 s because of the clock-step resolution; the code returns 3 s for the first error.
+\* The first gap reads 2 s because of the clock-step resolution (about ±1 s); the code returns 3 s for the first error.
 
-Evidence PNGs: `docs/verification/evidence/phase3c/` (10 files, all fictional data; the family screenshot shows the preview banner "Fictional seniors... No calls or emails").
+Evidence PNGs: `docs/verification/evidence/phase3c/` (10 files plus `verify-output.txt`, all fictional data; the family screenshot shows the preview banner "Fictional seniors... No calls or emails").
 
 ## Defect
 
 **D1 (fixed).** `CaseCalls.tsx` took the row chip from `status` alone, so a call that ended `stream_dropped` or `gateway_error` (status `completed`) showed a green "Talked" chip while "Talked in N of M" and the Calls indicator counted it as a fault. The chip is now decided by the exported pure function `callRowChip` (`apps/web/src/callRow.ts`, tested in `apps/web/test/callRow.test.ts`): `reach: 'service_fault'` uses the existing "Could not connect" label and `system` severity, the same as a failed call; every other case, and a response with no `reach`, reads by status as before. "No notes for this call." was kept for such a row because it says nothing about what was or was not said. Re-run result: rows 'Yesterday 0:08' and '18 Dec 0:03' read "Could not connect"; all other results unchanged (see the table).
+
+## Limits (follow-up, behaviour unchanged)
+
+- A response without `reach` (older server) still reads by status, so a legacy `completed` call that dropped shows "Talked".
+- A contradictory pair such as `completed` with `reach: 'missed'` or `'pending'` would show "Talked". The API does not emit it.
+- A completed call that ended `silent_after_greeting` shows "Talked" on the staff row (it counts as reached under the existing `classifyMissedAttempt` rule), while the family view says there was no reply.
 
 ## Notes and nits
 

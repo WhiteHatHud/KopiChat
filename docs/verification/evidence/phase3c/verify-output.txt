@@ -1,0 +1,935 @@
+{
+ "case-a": {
+  "talked": "Talked in 1 of 7",
+  "calls": [
+   "Calls: Call failed (our side)"
+  ],
+  "rows": [
+   "Today 16:46 | In progress",
+   "Yesterday 16:51 | Could not connect | No notes for this call. | 0:08",
+   "20 Dec 16:51 | No answer",
+   "20 Dec 13:51 | No answer | Staff call ·",
+   "19 Dec 16:51 | Talked | No notes for this call. | 2:00",
+   "18 Dec 16:51 | Could not connect | No notes for this call. | 0:03",
+   "17 Dec 16:51 | Could not connect"
+  ]
+ },
+ "case-b": {
+  "talked": "Talked in 2 of 5",
+  "calls": [
+   "Calls: No call for 3 days"
+  ],
+  "rows": [
+   "Yesterday 16:51 | No answer",
+   "20 Dec 16:51 | No answer",
+   "19 Dec 16:51 | Could not connect",
+   "18 Dec 16:51 | Talked | No notes for this call. | 2:30",
+   "17 Dec 16:51 | Talked | No notes for this call. | 2:30"
+  ]
+ },
+ "case-c": {
+  "talked": "Talked in 3 of 3",
+  "calls": [
+   "Calls: Reached today"
+  ],
+  "rows": [
+   "Today 16:21 | Talked | No notes for this call. | 2:20",
+   "Yesterday 16:51 | Talked | No notes for this call. | 2:20",
+   "20 Dec 16:51 | Talked | No notes for this call. | 2:20"
+  ]
+ },
+ "tiles": {
+  "dropped": "The call dropped because of a technical problem on our side.",
+  "nobody": "KopiChat treated this call as an emergency. Open the case for alert details.",
+  "nolegs": "KopiChat treated this call as an emergency. Open the case for alert details.",
+  "none-answered": "KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 0 of 2 alert calls were answered. No press of 1 has been recorded.",
+  "answered-nopress": "KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 1 of 2 alert calls was answered. No press of 1 has been recorded.",
+  "pressed": "KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 1 of 2 alert calls was answered. 1 press of 1 has been recorded.",
+  "staff-only": "KopiChat treated this call as an emergency and dialled care staff. So far, 1 of 1 alert call was answered. No press of 1 has been recorded.",
+  "family-only": "KopiChat treated this call as an emergency and dialled next-of-kin. So far, 0 of 1 alert call was answered. No press of 1 has been recorded.",
+  "unsettled-done": "KopiChat treated this call as an emergency and dialled care staff. So far, 0 of 1 alert call was answered. No press of 1 has been recorded.",
+  "wip-ringing": "Uncle Mike may need help now. KopiChat is alerting care contacts to join the call.",
+  "wip-unanswered": "Auntie November may need help now. KopiChat’s alert calls were not answered; open the case.",
+  "wip-nobody": "Uncle Oscar may need help now. KopiChat could not reach any care contact automatically; open the case.",
+  "wip-answered": "Auntie Papa may need help now. So far, 1 of 2 alert calls was answered. No press of 1 has been recorded.",
+  "wip-pressed": "Uncle Quebec may need help now. KopiChat is alerting care contacts to join the call."
+ },
+ "family": {
+  "summary": {
+   "p3c-reach-a": {
+    "calls": 6,
+    "connected": [
+     false,
+     false,
+     false,
+     true,
+     false,
+     false
+    ]
+   },
+   "p3c-reach-b": {
+    "calls": 5,
+    "connected": [
+     false,
+     false,
+     false,
+     true,
+     true
+    ]
+   },
+   "p3c-reach-c": {
+    "calls": 3,
+    "connected": [
+     true,
+     true,
+     true
+    ]
+   },
+   "p3c-now-dropped": {
+    "calls": 1,
+    "connected": [
+     false
+    ]
+   },
+   "p3c-now-nobody": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-nolegs": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-none-answered": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-answered-nopress": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-pressed": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-staff-only": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-family-only": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-unsettled-done": {
+    "calls": 1,
+    "connected": [
+     true
+    ]
+   },
+   "p3c-now-wip-ringing": {
+    "calls": 0,
+    "connected": []
+   },
+   "p3c-now-wip-unanswered": {
+    "calls": 0,
+    "connected": []
+   },
+   "p3c-now-wip-nobody": {
+    "calls": 0,
+    "connected": []
+   },
+   "p3c-now-wip-answered": {
+    "calls": 0,
+    "connected": []
+   },
+   "p3c-now-wip-pressed": {
+    "calls": 0,
+    "connected": []
+   }
+  },
+  "phonesSeenInFamilyPayloads": [
+   "+6561230000"
+  ]
+ },
+ "poll": {
+  "settled": {
+   "initialRequests": [
+    {
+     "t": 0,
+     "ok": true
+    }
+   ],
+   "reqs": [],
+   "transitions": [
+    {
+     "t": 0,
+     "text": "KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 0 of 2 alert calls were answered. No press of 1 has been recorded."
+    }
+   ]
+  },
+  "unsettledFollow": {
+   "initialRequests": [
+    {
+     "t": 0,
+     "ok": true
+    }
+   ],
+   "reqs": [
+    {
+     "t": 1,
+     "ok": true
+    },
+    {
+     "t": 5,
+     "ok": true
+    },
+    {
+     "t": 8,
+     "ok": true
+    },
+    {
+     "t": 11,
+     "ok": true
+    },
+    {
+     "t": 14,
+     "ok": true
+    },
+    {
+     "t": 17,
+     "ok": true
+    },
+    {
+     "t": 20,
+     "ok": true
+    },
+    {
+     "t": 23,
+     "ok": true
+    },
+    {
+     "t": 26,
+     "ok": true
+    },
+    {
+     "t": 29,
+     "ok": true
+    },
+    {
+     "t": 32,
+     "ok": true
+    },
+    {
+     "t": 35,
+     "ok": true
+    },
+    {
+     "t": 38,
+     "ok": true
+    },
+    {
+     "t": 41,
+     "ok": true
+    },
+    {
+     "t": 44,
+     "ok": true
+    },
+    {
+     "t": 47,
+     "ok": true
+    },
+    {
+     "t": 50,
+     "ok": true
+    },
+    {
+     "t": 53,
+     "ok": true
+    },
+    {
+     "t": 56,
+     "ok": true
+    },
+    {
+     "t": 59,
+     "ok": true
+    },
+    {
+     "t": 62,
+     "ok": true
+    },
+    {
+     "t": 65,
+     "ok": true
+    },
+    {
+     "t": 68,
+     "ok": true
+    },
+    {
+     "t": 71,
+     "ok": true
+    },
+    {
+     "t": 74,
+     "ok": true
+    },
+    {
+     "t": 77,
+     "ok": true
+    },
+    {
+     "t": 80,
+     "ok": true
+    },
+    {
+     "t": 83,
+     "ok": true
+    },
+    {
+     "t": 86,
+     "ok": true
+    },
+    {
+     "t": 89,
+     "ok": true
+    },
+    {
+     "t": 92,
+     "ok": true
+    },
+    {
+     "t": 95,
+     "ok": true
+    },
+    {
+     "t": 98,
+     "ok": true
+    },
+    {
+     "t": 101,
+     "ok": true
+    },
+    {
+     "t": 104,
+     "ok": true
+    },
+    {
+     "t": 107,
+     "ok": true
+    },
+    {
+     "t": 110,
+     "ok": true
+    },
+    {
+     "t": 113,
+     "ok": true
+    },
+    {
+     "t": 116,
+     "ok": true
+    }
+   ],
+   "transitions": [
+    {
+     "t": 0,
+     "text": "KopiChat treated this call as an emergency and dialled care staff. So far, 0 of 1 alert call was answered. No press of 1 has been recorded."
+    }
+   ]
+  },
+  "flip": {
+   "initialRequests": [
+    {
+     "t": 0,
+     "ok": true
+    }
+   ],
+   "reqs": [
+    {
+     "t": 1,
+     "ok": true
+    },
+    {
+     "t": 5,
+     "ok": true
+    },
+    {
+     "t": 8,
+     "ok": true
+    },
+    {
+     "t": 11,
+     "ok": true
+    },
+    {
+     "t": 13,
+     "ok": true
+    },
+    {
+     "t": 17,
+     "ok": true
+    },
+    {
+     "t": 20,
+     "ok": true
+    },
+    {
+     "t": 23,
+     "ok": true
+    },
+    {
+     "t": 26,
+     "ok": true
+    },
+    {
+     "t": 29,
+     "ok": true
+    },
+    {
+     "t": 32,
+     "ok": true
+    },
+    {
+     "t": 34,
+     "ok": true
+    },
+    {
+     "t": 38,
+     "ok": true
+    },
+    {
+     "t": 41,
+     "ok": true
+    }
+   ],
+   "transitions": [
+    {
+     "t": 0,
+     "text": "KopiChat treated this call as an emergency and dialled care staff. So far, 0 of 1 alert call was answered. No press of 1 has been recorded."
+    }
+   ]
+  },
+  "endedErrors": {
+   "initialRequests": [
+    {
+     "t": 0,
+     "ok": true
+    }
+   ],
+   "reqs": [
+    {
+     "t": 2,
+     "ok": true
+    },
+    {
+     "t": 5,
+     "ok": true
+    },
+    {
+     "t": 8,
+     "ok": true
+    },
+    {
+     "t": 11,
+     "ok": false
+    },
+    {
+     "t": 13,
+     "ok": false
+    },
+    {
+     "t": 19,
+     "ok": false
+    },
+    {
+     "t": 31,
+     "ok": false
+    },
+    {
+     "t": 55,
+     "ok": false
+    },
+    {
+     "t": 85,
+     "ok": false
+    },
+    {
+     "t": 115,
+     "ok": false
+    }
+   ],
+   "transitions": [
+    {
+     "t": 0,
+     "text": "KopiChat treated this call as an emergency and dialled care staff. So far, 0 of 1 alert call was answered. No press of 1 has been recorded."
+    }
+   ]
+  },
+  "backoff": {
+   "initialRequests": [
+    {
+     "t": 0,
+     "ok": true
+    }
+   ],
+   "reqs": [
+    {
+     "t": 1,
+     "ok": false
+    },
+    {
+     "t": 4,
+     "ok": false
+    },
+    {
+     "t": 10,
+     "ok": false
+    },
+    {
+     "t": 22,
+     "ok": false
+    },
+    {
+     "t": 46,
+     "ok": false
+    },
+    {
+     "t": 76,
+     "ok": false
+    },
+    {
+     "t": 106,
+     "ok": true
+    },
+    {
+     "t": 110,
+     "ok": true
+    },
+    {
+     "t": 113,
+     "ok": true
+    },
+    {
+     "t": 116,
+     "ok": true
+    },
+    {
+     "t": 118,
+     "ok": true
+    },
+    {
+     "t": 122,
+     "ok": true
+    },
+    {
+     "t": 125,
+     "ok": true
+    },
+    {
+     "t": 128,
+     "ok": true
+    },
+    {
+     "t": 131,
+     "ok": true
+    },
+    {
+     "t": 134,
+     "ok": true
+    },
+    {
+     "t": 137,
+     "ok": true
+    },
+    {
+     "t": 140,
+     "ok": true
+    },
+    {
+     "t": 143,
+     "ok": true
+    },
+    {
+     "t": 146,
+     "ok": true
+    },
+    {
+     "t": 149,
+     "ok": true
+    },
+    {
+     "t": 152,
+     "ok": true
+    },
+    {
+     "t": 155,
+     "ok": true
+    },
+    {
+     "t": 158,
+     "ok": true
+    },
+    {
+     "t": 161,
+     "ok": true
+    },
+    {
+     "t": 164,
+     "ok": true
+    },
+    {
+     "t": 167,
+     "ok": true
+    },
+    {
+     "t": 170,
+     "ok": true
+    },
+    {
+     "t": 173,
+     "ok": true
+    },
+    {
+     "t": 176,
+     "ok": true
+    },
+    {
+     "t": 179,
+     "ok": true
+    },
+    {
+     "t": 182,
+     "ok": true
+    },
+    {
+     "t": 185,
+     "ok": true
+    },
+    {
+     "t": 188,
+     "ok": true
+    },
+    {
+     "t": 191,
+     "ok": true
+    },
+    {
+     "t": 194,
+     "ok": true
+    },
+    {
+     "t": 197,
+     "ok": true
+    },
+    {
+     "t": 200,
+     "ok": true
+    }
+   ],
+   "transitions": [
+    {
+     "t": 0,
+     "text": "Uncle Mike may need help now. KopiChat is alerting care contacts to join the call."
+    },
+    {
+     "t": 107,
+     "text": "Uncle Mike may need help now. KopiChat’s alert calls were not answered; open the case."
+    }
+   ]
+  },
+  "cold": {
+   "initialRequests": [
+    {
+     "t": 0,
+     "ok": false
+    }
+   ],
+   "reqs": [
+    {
+     "t": 1,
+     "ok": false
+    },
+    {
+     "t": 7,
+     "ok": false
+    },
+    {
+     "t": 19,
+     "ok": false
+    },
+    {
+     "t": 43,
+     "ok": true
+    },
+    {
+     "t": 47,
+     "ok": true
+    },
+    {
+     "t": 50,
+     "ok": true
+    },
+    {
+     "t": 53,
+     "ok": true
+    },
+    {
+     "t": 56,
+     "ok": true
+    },
+    {
+     "t": 59,
+     "ok": true
+    },
+    {
+     "t": 62,
+     "ok": true
+    },
+    {
+     "t": 64,
+     "ok": true
+    },
+    {
+     "t": 68,
+     "ok": true
+    },
+    {
+     "t": 71,
+     "ok": true
+    },
+    {
+     "t": 74,
+     "ok": true
+    },
+    {
+     "t": 77,
+     "ok": true
+    },
+    {
+     "t": 80,
+     "ok": true
+    },
+    {
+     "t": 83,
+     "ok": true
+    },
+    {
+     "t": 85,
+     "ok": true
+    },
+    {
+     "t": 89,
+     "ok": true
+    },
+    {
+     "t": 92,
+     "ok": true
+    },
+    {
+     "t": 95,
+     "ok": true
+    },
+    {
+     "t": 98,
+     "ok": true
+    },
+    {
+     "t": 101,
+     "ok": true
+    },
+    {
+     "t": 104,
+     "ok": true
+    },
+    {
+     "t": 107,
+     "ok": true
+    },
+    {
+     "t": 110,
+     "ok": true
+    },
+    {
+     "t": 113,
+     "ok": true
+    },
+    {
+     "t": 116,
+     "ok": true
+    },
+    {
+     "t": 119,
+     "ok": true
+    }
+   ],
+   "transitions": [
+    {
+     "t": 0,
+     "text": null
+    },
+    {
+     "t": 44,
+     "text": "Uncle Mike may need help now. KopiChat is alerting care contacts to join the call."
+    }
+   ]
+  }
+ }
+}
+
+ASSERTIONS
+PASS  case A: Talked in 1 of 7  [Talked in 1 of 7]
+PASS  case A: Calls indicator  [Calls: Call failed (our side)]
+PASS  case A: dropped and gateway_error rows say Could not connect  [Yesterday 16:51 | Could not connect | No notes for this call. | 0:08 // 18 Dec 16:51 | Could not connect | No notes for this call. | 0:03]
+PASS  case A: reached row says Talked, pending row In progress
+PASS  case B: Talked in 2 of 5, No call for 3 days  [Talked in 2 of 5; Calls: No call for 3 days]
+PASS  case C: Talked in 3 of 3, Reached today  [Talked in 3 of 3; Calls: Reached today]
+PASS  Call Now dropped  [The call dropped because of a technical problem on our side.]
+PASS  Call Now nobody  [KopiChat treated this call as an emergency. Open the case for alert details.]
+PASS  Call Now nolegs  [KopiChat treated this call as an emergency. Open the case for alert details.]
+PASS  Call Now none-answered  [KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 0 of 2 alert calls were answered. No press of 1 has been recorded.]
+PASS  Call Now answered-nopress  [KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 1 of 2 alert calls was answered. No press of 1 has been recorded.]
+PASS  Call Now pressed  [KopiChat treated this call as an emergency and dialled care staff and next-of-kin. So far, 1 of 2 alert calls was answered. 1 press of 1 has been recorded.]
+PASS  Call Now staff-only  [KopiChat treated this call as an emergency and dialled care staff. So far, 1 of 1 alert call was answered. No press of 1 has been recorded.]
+PASS  Call Now family-only  [KopiChat treated this call as an emergency and dialled next-of-kin. So far, 0 of 1 alert call was answered. No press of 1 has been recorded.]
+PASS  Call Now unsettled-done  [KopiChat treated this call as an emergency and dialled care staff. So far, 0 of 1 alert call was answered. No press of 1 has been recorded.]
+PASS  Call Now wip-ringing  [Uncle Mike may need help now. KopiChat is alerting care contacts to join the call.]
+PASS  Call Now wip-unanswered  [Auntie November may need help now. KopiChat’s alert calls were not answered; open the case.]
+PASS  Call Now wip-nobody  [Uncle Oscar may need help now. KopiChat could not reach any care contact automatically; open the case.]
+PASS  Call Now wip-answered  [Auntie Papa may need help now. So far, 1 of 2 alert calls was answered. No press of 1 has been recorded.]
+PASS  Call Now wip-pressed  [Uncle Quebec may need help now. KopiChat is alerting care contacts to join the call.]
+PASS  family p3c-reach-a: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-reach-a: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-reach-a: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-reach-a: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-reach-a: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-reach-a: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-reach-a: a-d1-dropped connected=false  [false]
+PASS  family p3c-reach-a: a-d2-noanswer connected=false  [false]
+PASS  family p3c-reach-a: a-d2-staff-noanswer connected=false  [false]
+PASS  family p3c-reach-a: a-d3-reached connected=true  [true]
+PASS  family p3c-reach-a: a-d4-gateway connected=false  [false]
+PASS  family p3c-reach-a: a-d5-failed connected=false  [false]
+PASS  family p3c-reach-a: pending call a-d0-pending is not listed
+PASS  family p3c-reach-b: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-reach-b: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-reach-b: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-reach-b: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-reach-b: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-reach-b: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-reach-c: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-reach-c: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-reach-c: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-reach-c: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-reach-c: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-reach-c: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-dropped: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-dropped: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-dropped: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-dropped: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-dropped: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-dropped: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-nobody: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-nobody: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-nobody: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-nobody: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-nobody: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-nobody: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-nolegs: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-nolegs: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-nolegs: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-nolegs: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-nolegs: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-nolegs: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-none-answered: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-none-answered: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-none-answered: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-none-answered: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-none-answered: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-none-answered: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-answered-nopress: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-answered-nopress: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-answered-nopress: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-answered-nopress: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-answered-nopress: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-answered-nopress: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-pressed: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-pressed: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-pressed: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-pressed: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-pressed: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-pressed: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-staff-only: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-staff-only: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-staff-only: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-staff-only: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-staff-only: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-staff-only: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-family-only: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-family-only: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-family-only: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-family-only: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-family-only: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-family-only: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-unsettled-done: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-unsettled-done: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-unsettled-done: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-unsettled-done: calls carry only the expected keys  [startedAt,connected,notesPending,durationSec,summary,headline,domains,tags]
+PASS  family p3c-now-unsettled-done: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-unsettled-done: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-wip-ringing: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-wip-ringing: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-wip-ringing: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-wip-ringing: calls carry only the expected keys
+PASS  family p3c-now-wip-ringing: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-wip-ringing: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-wip-unanswered: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-wip-unanswered: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-wip-unanswered: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-wip-unanswered: calls carry only the expected keys
+PASS  family p3c-now-wip-unanswered: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-wip-unanswered: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-wip-nobody: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-wip-nobody: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-wip-nobody: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-wip-nobody: calls carry only the expected keys
+PASS  family p3c-now-wip-nobody: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-wip-nobody: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-wip-answered: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-wip-answered: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-wip-answered: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-wip-answered: calls carry only the expected keys
+PASS  family p3c-now-wip-answered: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-wip-answered: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family p3c-now-wip-pressed: no alert-leg, reach or staff-only keys anywhere
+PASS  family p3c-now-wip-pressed: only the expected top-level keys  [resident,timeZone,today,nextCallAt,glance,calls,alerts,staff,receivesAlerts]
+PASS  family p3c-now-wip-pressed: staff has only name, phone, email  [name,phone,email]
+PASS  family p3c-now-wip-pressed: calls carry only the expected keys
+PASS  family p3c-now-wip-pressed: the only phone is staff.phone  [[["$.staff.phone","+6561230000"]]]
+PASS  family p3c-now-wip-pressed: rendered page has no 659000 number, alert-leg or reach wording
+PASS  family: the only phone in all payloads is the care team line +6561230000  [+6561230000]
+PASS  poll: ended call with all legs settled makes no further request in 60 s  [0]
+PASS  poll: unsettled ended call is followed about 2 minutes then stops  [last request at 116 s, 39 requests, none in the following 84 s]
+PASS  poll: stops after the response that shows every leg settled (flip at 40 s)  [last request at 41 s]
+PASS  poll: ended call, errors back off and nothing starts after the 2-minute window  [error gaps [2,6,12,24,30,30]; last request at 115 s]
+PASS  poll: tile text unchanged through the errors (last good response kept)  [[{"t":0,"text":"KopiChat treated this call as an emergency and dialled care staff. So far, 0 of 1 alert call was answered. No press of 1 has been recorded."}]]
+PASS  poll: active call, error gaps follow 3, 6, 12, 24, 30, 30 s (±1 s clock step)  [error requests at [1,4,10,22,46,76], first success at 106; gaps [3,6,12,24,30,30]]
+PASS  poll: first success after the errors, then back to a 3 s cadence  [recovered at 106 s; then [106,110,113,116,118]]
+PASS  poll: tile text before errors is the "alerting" text, unchanged during errors, changes only on the recovery response  [[{"t":0,"text":"Uncle Mike may need help now. KopiChat is alerting care contacts to join the call."},{"t":107,"text":"Uncle Mike may need help now. KopiChat’s alert calls were not answered; open the case."}]]
+PASS  poll: before any good response the tile has no status text; it appears at the first success  [[{"t":0,"text":null},{"t":44,"text":"Uncle Mike may need help now. KopiChat is alerting care contacts to join the call."}]; first success at 43 s; error gaps [6,12]]
+
+139 passed, 0 failed

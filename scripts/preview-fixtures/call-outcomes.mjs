@@ -1,7 +1,7 @@
 // Phase 3C synthetic fixture: call outcomes and emergency alert legs. Local preview only.
 // Use:  PREVIEW_FIXTURE=scripts/preview-fixtures/call-outcomes.mjs npm run preview:local
-// Every name, address and number is fictional. Numbers are the reserved-looking +65 9000 01xx range
-// and nothing here can reach a provider: the preview has no outbound workers.
+// Every name, address and number is fictional. Numbers (+65 9000 01xx, 09xx) are synthetic placeholders, not claimed to be reserved;
+// nothing here can reach a provider because the preview has no outbound workers.
 import { PDPA_PRIVACY_NOTICE } from '@kopichat/core';
 
 const DAY = 86_400_000;
