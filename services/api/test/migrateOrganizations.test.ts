@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { assertEmulatorOnly, emulatorChildEnv, emulatorFirestore, getEmulatorApp } from '../../../packages/store/test/emulator/emulatorDb.js';
 
 /**
  * Runs the infra scripts for organizations (migrate, verify, add a member) against the Firestore and Auth emulators
@@ -16,10 +17,12 @@ const script = fileURLToPath(new URL('../../../infra/migrate-organizations.mjs',
 const addMemberScript = fileURLToPath(new URL('../../../infra/add-member.mjs', import.meta.url));
 const verifyScript = fileURLToPath(new URL('../../../infra/verify-organization.mjs', import.meta.url));
 const run = promisify(execFile);
+// Checked before the first request or child process (see `beforeAll`); a child gets only the validated local hosts and the demo project.
+const guard = () => assertEmulatorOnly(firestoreHost, PROJECT, process.env, { requireAuth: true });
 
 async function migrate(...args: string[]): Promise<{ code: number; out: string }> {
   try {
-    const { stdout, stderr } = await run(process.execPath, [script, PROJECT, ...args], { env: { ...process.env } });
+    const { stdout, stderr } = await run(process.execPath, [script, PROJECT, ...args], { env: emulatorChildEnv(PROJECT, process.env, { requireAuth: true }) });
     return { code: 0, out: stdout + stderr };
   } catch (err) {
     const e = err as { code?: number; stdout?: string; stderr?: string };
@@ -35,14 +38,12 @@ describe.skipIf(!firestoreHost || !authHost)('migrate-organizations (emulators)'
   const doc = async (path: string) => (await db.doc(path).get()).data();
 
   beforeAll(async () => {
+    guard();
     await fetch(`http://${firestoreHost}/emulator/v1/projects/${PROJECT}/databases/(default)/documents`, { method: 'DELETE' });
     await fetch(`http://${authHost}/emulator/v1/projects/${PROJECT}/accounts`, { method: 'DELETE' });
-    const { initializeApp } = await import('firebase-admin/app');
     const { getAuth } = await import('firebase-admin/auth');
-    const { getFirestore } = await import('firebase-admin/firestore');
-    const app = initializeApp({ projectId: PROJECT }, 'migration-test');
-    const auth = getAuth(app);
-    db = getFirestore(app);
+    const auth = getAuth(await getEmulatorApp(PROJECT));
+    db = await emulatorFirestore(PROJECT);
 
     const users = [
       { key: 'owner', email: 'owner@example.org', emailVerified: true, claims: { role: 'staff' } },
@@ -176,7 +177,7 @@ describe.skipIf(!firestoreHost || !authHost)('migrate-organizations (emulators)'
   describe('verify-organization', () => {
     const verify = async (...args: string[]) => {
       try {
-        const { stdout, stderr } = await run(process.execPath, [verifyScript, PROJECT, ...args], { env: { ...process.env } });
+        const { stdout, stderr } = await run(process.execPath, [verifyScript, PROJECT, ...args], { env: emulatorChildEnv(PROJECT, process.env, { requireAuth: true }) });
         return { code: 0, out: stdout + stderr };
       } catch (err) {
         const e = err as { code?: number; stdout?: string; stderr?: string };
@@ -240,7 +241,7 @@ describe.skipIf(!firestoreHost || !authHost)('migrate-organizations (emulators)'
   describe('add-member', () => {
     const addMember = async (...args: string[]) => {
       try {
-        const { stdout, stderr } = await run(process.execPath, [addMemberScript, PROJECT, ...args], { env: { ...process.env } });
+        const { stdout, stderr } = await run(process.execPath, [addMemberScript, PROJECT, ...args], { env: emulatorChildEnv(PROJECT, process.env, { requireAuth: true }) });
         return { code: 0, out: stdout + stderr };
       } catch (err) {
         const e = err as { code?: number; stdout?: string; stderr?: string };

@@ -429,31 +429,36 @@ function contract(name: string, make: () => Promise<Store & AccountStore>) {
       expect((await s.applyKeyedSignal(keyedSignal(3))).caseId).toBe('zzz-open');
     });
 
-    it('chooses among the first five candidate ids per status, in byte order, mixed-case ids included', async () => {
-      const s = await make();
-      const mk = (id: string, firstDetectedAt: string, extra: Partial<ReturnType<typeof storedCase>> = {}) =>
-        s.putCase(storedCase({ id, rule: 'I1', detections: [], firstDetectedAt, updatedAt: firstDetectedAt, ...extra }));
-      // Byte order: 9 A B C D E F a. The window is 9 A B C D; the oldest of them is C. E (2025) and a (2020) lie outside it.
-      await mk('a', '2020-01-01T00:00:00.000Z');
-      await mk('E', '2025-01-01T00:00:00.000Z');
-      await mk('F', '2019-01-01T00:00:00.000Z');
-      await mk('D', '2026-10-01T00:00:00.000Z');
-      await mk('B', '2026-10-01T00:00:00.000Z');
-      await mk('A', '2026-10-01T00:00:00.000Z');
-      await mk('9', '2026-10-05T00:00:00.000Z');
-      await mk('C', '2026-09-01T00:00:00.000Z');
-      // Never candidates: another rule, another resident, closed, in progress (older than all, but open wins).
-      await mk('0-other-rule', '2000-01-01T00:00:00.000Z', { rule: 'I2' });
-      await mk('0-other-resident', '2000-01-01T00:00:00.000Z', { residentId: 'res-2' });
-      await mk('0-closed', '2000-01-01T00:00:00.000Z', { status: 'closed' });
-      await mk('0-in-progress', '2000-01-01T00:00:00.000Z', { status: 'in_progress' });
-      const r = await s.applyKeyedSignal(keyedSignal(1));
-      expect(r.caseId).toBe('C');
-      expect(r.change.type).not.toBe('created');
-      expect((await s.getCase('C'))!.detections).toHaveLength(1);
-      for (const id of ['a', 'E', 'F', 'D', 'B', 'A', '9', '0-in-progress']) expect((await s.getCase(id))!.detections).toHaveLength(0);
-    });
-
+    // The window is exactly five ids per status, in byte order. The expected winner is hard-coded (not derived from
+    // OPEN_CASE_CANDIDATES), and it is the 5th id: a limit of 4 drops it, a limit of 6 adds an older 6th id.
+    for (const status of ['open', 'in_progress'] as const) {
+      it(`chooses among the first five candidate ids of status ${status}, in byte order, mixed-case ids included`, async () => {
+        const s = await make();
+        const mk = (id: string, firstDetectedAt: string, extra: Partial<ReturnType<typeof storedCase>> = {}) =>
+          s.putCase(storedCase({ id, rule: 'I1', status, detections: [], firstDetectedAt, updatedAt: firstDetectedAt, ...extra }));
+        // Byte order: 9 A B C D | E F a. The window is 9 A B C D. D (2026-01) is the oldest of the five and the 5th by id.
+        await mk('9', '2026-10-05T00:00:00.000Z');
+        await mk('A', '2026-10-01T00:00:00.000Z');
+        await mk('B', '2026-10-01T00:00:00.000Z');
+        await mk('C', '2026-09-01T00:00:00.000Z'); // the winner if the window were 4 ids
+        await mk('D', '2026-01-01T00:00:00.000Z'); // the winner of the five
+        await mk('E', '2025-01-01T00:00:00.000Z'); // the 6th id, older than D: the winner if the window were 6 ids
+        await mk('F', '2019-01-01T00:00:00.000Z');
+        await mk('a', '2020-01-01T00:00:00.000Z');
+        // Never candidates: another rule, another resident, closed. (For `open`, an older in-progress case too: open wins.)
+        await mk('0-other-rule', '2000-01-01T00:00:00.000Z', { rule: 'I2' });
+        await mk('0-other-resident', '2000-01-01T00:00:00.000Z', { residentId: 'res-2' });
+        await mk('0-closed', '2000-01-01T00:00:00.000Z', { status: 'closed' });
+        if (status === 'open') await mk('0-in-progress', '2000-01-01T00:00:00.000Z', { status: 'in_progress' });
+        const r = await s.applyKeyedSignal(keyedSignal(1));
+        expect(r.caseId).toBe('D');
+        expect(r.change.type).not.toBe('created');
+        expect((await s.getCase('D'))!.detections).toHaveLength(1);
+        const untouched = ['9', 'A', 'B', 'C', 'E', 'F', 'a', '0-other-rule', '0-other-resident', '0-closed', ...(status === 'open' ? ['0-in-progress'] : [])];
+        for (const id of untouched) expect((await s.getCase(id))!.detections, id).toHaveLength(0);
+        expect((await holdings(s)).cases.filter((c) => c.residentId === 'res-1' && c.rule === 'I1' && c.detections.length > 0).map((c) => c.id)).toEqual(['D']);
+      });
+    }
 
     it('keeps every signal when distinct signals merge into one open case at the same time', { timeout: 60_000 }, async () => {
       const s = await make();
@@ -613,25 +618,13 @@ function contract(name: string, make: () => Promise<Store & AccountStore>) {
 
 contract('memory', async () => new MemoryStore());
 
-import { assertEmulatorOnly } from '../../../packages/store/test/emulator/emulatorDb.js';
+import { openEmulatorDb } from '../../../packages/store/test/emulator/emulatorDb.js';
 
 const emulator = process.env.FIRESTORE_EMULATOR_HOST;
 describe.skipIf(!emulator)('Firestore emulator', () => {
   contract('firestore', async () => {
-    assertEmulatorOnly(emulator, 'demo-kopichat');
-    const { initializeApp, getApps } = await import('firebase-admin/app');
-    const { getFirestore } = await import('firebase-admin/firestore');
-    const { FirestoreStore } = await import('@kopichat/store');
-    const app = getApps()[0] ?? initializeApp({ projectId: 'demo-kopichat' });
-    const db = getFirestore(app);
-    if (!(db as unknown as { _settingsFrozen?: boolean })._settingsFrozen) {
-      try {
-        db.settings({ ignoreUndefinedProperties: true });
-      } catch {
-        // already initialized
-      }
-    }
-    await fetch(`http://${emulator}/emulator/v1/projects/demo-kopichat/databases/(default)/documents`, { method: 'DELETE' });
-    return new FirestoreStore(db);
+    // The guard, a dedicated named app and its project id check are in emulatorDb.ts; this project is emptied for every test.
+    const { store } = await openEmulatorDb('demo-kopichat');
+    return store;
   });
 });

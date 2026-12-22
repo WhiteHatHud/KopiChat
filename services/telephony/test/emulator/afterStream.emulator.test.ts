@@ -1,6 +1,7 @@
 import { FirestoreStore, type CallRecord } from '@kopichat/store';
 import { describe, expect, it } from 'vitest';
 import { emulatorHost, openEmulatorDb } from '../../../../packages/store/test/emulator/emulatorDb.js';
+import { oneShotGate } from '../../../../packages/store/test/emulator/interleave.js';
 import { handlePostStreamTwiml } from '../../src/bridge.js';
 import { makeDeps, NOW, resident } from '../fixtures.js';
 
@@ -37,11 +38,11 @@ const attemptIn = (xml: string) => /name="attemptId" value="([^"]+)"/.exec(xml)?
 
 describe.skipIf(!emulatorHost)('after-stream decision on Firestore (emulator)', { timeout: 120_000 }, () => {
   async function setup() {
-    const { store, clear } = await openEmulatorDb('demo-kopichat-afterstream');
+    const { store, clear, second } = await openEmulatorDb('demo-kopichat-afterstream');
     const ctx = makeDeps({ voiceStreamUrl: 'wss://gw.example/twilio/stream' });
     ctx.deps.sleep = async () => {};
     const deps = { ...ctx.deps, store };
-    return { deps, store, clear };
+    return { deps, store, clear, second };
   }
   const seed = async (s: Awaited<ReturnType<typeof setup>>, patch: Partial<CallRecord> = {}) => {
     await s.clear();
@@ -68,7 +69,43 @@ describe.skipIf(!emulatorHost)('after-stream decision on Firestore (emulator)', 
     }
   });
 
-  it('bridges an emergency that commits while the decision runs: the answer is a conference, or a reservation that the record shows', async () => {
+  it('bridges an emergency committed by another client after the decision read the call, and changes nothing else (deterministic)', async () => {
+    const s = await setup();
+    await seed(s);
+    // The handler's first read returns the call without an emergency; it then waits until the emergency is on the record.
+    const gate = oneShotGate();
+    const gated = new Proxy(s.store, {
+      get(target, prop) {
+        if (prop === 'getCall') {
+          return async (...a: Parameters<typeof target.getCall>) => {
+            const read = await target.getCall(...a);
+            await gate.pass();
+            return read;
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const answer = handlePostStreamTwiml({ ...s.deps, store: gated }, IDS, 'att-1');
+    await gate.reached;
+    const before = (await s.store.getCall('res-1', IDS.callId))!;
+    expect(before.emergency).toBeUndefined();
+    await (await s.second()).updateCall('res-1', IDS.callId, (c) => ({ ...c, emergency: EMERGENCY })); // a second client commits it
+    gate.release();
+    const xml = await answer;
+    expect(isConference(xml)).toBe(true);
+    expect(xml).not.toContain('<Stream');
+    const stored = (await s.store.getCall('res-1', IDS.callId))!;
+    expect(stored.emergency).toEqual(EMERGENCY);
+    // No attempt was reserved: the connection state is what it was before the handler ran.
+    expect(stored.connection).toEqual(before.connection);
+    expect(stored.connection).toMatchObject({ attempts: 1, currentId: 'att-1' });
+    expect(stored.conversation).toEqual(before.conversation);
+    expect(stored.streams).toBe(before.streams);
+  });
+
+  it('bridges an emergency that commits while the decision runs (randomized, supplementary): the answer is a conference, or a reservation that the record shows', async () => {
     const s = await setup();
     const seen = { conference: 0, reconnect: 0 };
     for (let round = 0; round < ROUNDS; round++) {
