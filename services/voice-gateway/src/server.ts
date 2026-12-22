@@ -74,6 +74,7 @@ const app = createGatewayServer({
         },
       }
     : {}),
+  streamSignature: { config: config.streamSignature },
   config: {
     maxConversationSec: config.maxConversationSec,
     silence: config.silence,

@@ -1,5 +1,6 @@
 import { EndSensitivity, type AutomaticActivityDetection } from '@google/genai';
 import { loadVoiceBreakerConfig, type GatewayPolicy } from '@kopichat/core';
+import { readStreamSignatureConfig, type StreamSignatureConfig } from './streamSignature.js';
 
 export interface VoiceGatewayConfig {
   port: number;
@@ -54,6 +55,11 @@ export interface VoiceGatewayConfig {
    * Shared circuit breaker configuration, matching the telephony service's cooldown window.
    */
   gateway: GatewayPolicy;
+  /**
+   * Twilio Media Streams handshake signature (ADR 0009). `off` by default; on Cloud Run only
+   * `enforce` may start, so no deployed revision accepts an unsigned upgrade.
+   */
+  streamSignature: StreamSignatureConfig;
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -151,5 +157,6 @@ export function readGatewayConfig(env: NodeJS.ProcessEnv): VoiceGatewayConfig {
     silence: silenceConfig(env),
     ...(drop ? { forcedLiveDrop: drop } : {}),
     gateway: loadVoiceBreakerConfig(env),
+    streamSignature: readStreamSignatureConfig(env),
   };
 }

@@ -1,4 +1,3 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export class TelephonyError extends Error {
   constructor(
@@ -125,23 +124,5 @@ export function renderCheckInTwiml(i: CheckInTwimlInput): string {
   return `<Response><Say voice="${escapeTwimlText(i.sayVoice)}" language="en-SG">${escapeTwimlText(text)}</Say></Response>`;
 }
 
-/**
- * Twilio's X-Twilio-Signature: base64(HMAC-SHA1(authToken, url + sorted key/value pairs)).
- * The algorithm is fixed by Twilio; we only verify it, in constant time.
- */
-export function signTwilioWebhook(authToken: string, url: string, params: Record<string, string>): string {
-  const data = url + Object.keys(params).sort().map((k) => k + params[k]).join('');
-  return createHmac('sha1', authToken).update(data, 'utf8').digest('base64');
-}
-
-export function verifyTwilioWebhook(
-  authToken: string,
-  url: string,
-  params: Record<string, string>,
-  signature: string | undefined,
-): boolean {
-  if (!signature) return false;
-  const expected = Buffer.from(signTwilioWebhook(authToken, url, params));
-  const given = Buffer.from(signature);
-  return expected.length === given.length && timingSafeEqual(expected, given);
-}
+// Moved to @kopichat/cloud so the voice gateway can share it; re-exported so existing imports keep working.
+export { signTwilioWebhook, verifyTwilioWebhook } from '@kopichat/cloud';
