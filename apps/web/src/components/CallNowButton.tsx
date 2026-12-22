@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAccount } from '../account';
 import { ApiError, requestJson } from '../api';
 import { useAuth } from '../auth';
-import { formatManualCallStatus, isManualCallActive, type CallProgress } from '../callNow';
+import { formatManualCallStatus, isManualCallActive, shouldKeepFollowing, type CallProgress } from '../callNow';
 import { formatSgPhone } from '../format';
 
 const POLL_MS = 3000;
@@ -24,12 +24,14 @@ export function CallNowButton({ residentId, name, phone, busyCallId }: { residen
     if (!callId) return;
     let stop = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let endedAt: number | null = null;
     const poll = async () => {
       try {
         const p = await requestJson<CallProgress>(`/api/residents/${residentId}/calls/${callId}`, await token());
         if (stop) return;
         setProgress(p);
-        if (isManualCallActive(p.status)) timer = setTimeout(() => void poll(), POLL_MS);
+        if (!isManualCallActive(p.status) && endedAt === null) endedAt = Date.now();
+        if (shouldKeepFollowing(p, Date.now(), endedAt)) timer = setTimeout(() => void poll(), POLL_MS);
       } catch {
         if (!stop) timer = setTimeout(() => void poll(), POLL_MS);
       }

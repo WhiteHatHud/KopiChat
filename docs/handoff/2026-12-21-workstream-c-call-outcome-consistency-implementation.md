@@ -1,5 +1,7 @@
 # Workstream C implementation handoff (2026-12-22)
 
+Round 1 review fixes (E1-E4) are in the section [Review round 1](#review-round-1) below; earlier sections describe the first commit `34be138`.
+
 ## Branch and base
 
 - Worktree: `/home/nitecry7/.t3/worktrees/KopiChat/t3-225cc270-761834eed6028b52`
@@ -13,7 +15,7 @@
 - **Agreement with the existing API logic (verified, `views.ts`):** `presentMissedCheckIns` counts a call as reached only when `classifyMissedAttempt(...) === null && status === 'completed'`, and `summarizeMissedCheckIn` and the family `familyConnected` use the same classifier. `reach === 'reached'` is exactly that condition. No disagreement, so no API logic changed; a test pins the agreement on a dropped stream.
 - **Web** (`apps/web/src/signals.ts`, `components/CaseCalls.tsx`, `types.ts`): `caseReach` and "Talked in" read `reach`. Responses without `reach` are read by status as before. Fix over the earlier patch: the missed-day loop previously only counted `no_answer`/`failed` calls as misses, so a lone dropped stream (reach `service_fault`, status `completed`) produced zero missed days and no our-fault flag while the API's unreached list called it a system fault. It now counts `missed`/`service_fault` as misses, and our-fault is `service_fault` or `failed`.
 - **Call Now wording** (`apps/web/src/callNow.ts`): `stream_dropped` uses the technical-fault sentence.
-- **Emergency legs on Call Now** (`presentManualCallStatus`, staff-only route): `emergencyLegs: [{ role, outcome, answered, acknowledged }]`, present only when the call has legs. `answered` is `answeredAt` set, `acknowledged` is `acknowledgedAt` set; no number, name, address or provider id. Text: "… 1 of 2 alert calls were answered; nobody has pressed 1 to join." or "… ; 1 pressed 1 to join." No legs or an older response: today's sentence, unchanged. The family dashboard does not gain it.
+- **Emergency legs on Call Now** (`presentManualCallStatus`, staff-only route): `emergencyLegs: [{ role, outcome, answered, acknowledged, placed, settled }]` (see round 1 for the last two), present only when the call has legs. `answered` is `answeredAt` set, `acknowledged` is `acknowledgedAt` set; no number, name, address or provider id. Text: "… 1 of 2 alert calls were answered; nobody has pressed 1 to join." or "… ; 1 pressed 1 to join." No legs or an older response: today's sentence, unchanged. The family dashboard does not gain it.
 - **Docs:** README status row, `docs/CONSENT_AND_PRIVACY.md` section 3.
 
 ## Failing-first evidence
@@ -54,9 +56,38 @@ Source files (`views.ts`, `signals.ts`, `callNow.ts`, `CaseCalls.tsx`, `types.ts
 - Only `reach: 'pending'` keeps the old "not counted" reading in web; the loop still skips today when nothing has finished.
 - `latestCallAt` and the wellbeing domains in `deriveCaseSignals` still pick the latest `status === 'completed'` call. Out of the approved scope; a dropped stream has no wellbeing notes anyway.
 - The "Talked in" count in `CaseCalls.tsx` is a component expression with no component test harness in the web workspace; it is covered only by typecheck and the build.
-- `emergencyLegs` is reported as the persisted leg state; legs ending `completed` after a press show as acknowledged only if the voice-gateway wrote `acknowledgedAt`.
+- `emergencyLegs` is the persisted leg state. `acknowledgedAt` is written by telephony `acknowledgeLeg` (`services/telephony/src/bridge.ts`), not the voice gateway. A press records a keypress, not a confirmed conference join.
+- The cooldown tests simulate telephony's release by deleting `callSlot` (`endCall`); they do not run telephony.
 - Independent review (AGENTS.md section 6) is outstanding. The change touches alert-adjacent staff views and PDPA-adjacent output, so give a reviewer the diff, not this summary.
 
 ## Resume
 
 Read `AGENTS.md`, this file, then `git log` and `git status`. Run `npm ci --ignore-scripts`, then `npm run check`. Remaining: independent review, then owner approval to merge into `faheem`.
+
+## Review round 1
+
+- **E1.** `presentEmergencyLeg` (`services/api/src/views.ts`): `answered` is `answeredAt` set **or** `outcome === 'completed'`. `completed` is defined in `packages/store/src/model.ts` (~321) as an answered call that ended, and telephony's `advanceLeg` can record a completion before the answer callback. `acknowledged` stays `acknowledgedAt` only.
+- **E2.** Each leg now also carries `placed` and `settled` (no identifiers). Mapping, from `EmergencyLeg` and `EmergencyLegOutcome` in `model.ts`, written as a comment on `presentEmergencyLeg`:
+
+| Stored leg | placed | settled |
+| --- | --- | --- |
+| claimed (`claimedAt`, no id, no outcome), a transfer is dialling | no | no |
+| refused for a demo destination (`error`, no id) | no | yes |
+| provider rejected the call (`error`, no id, maybe `retryable`) | no | yes |
+| `outcome: failed` (provider reported the call failed) | no | yes |
+| `accepted`, `ringing`, `answered` | yes | no |
+| `completed`, `no_answer`, `busy`, `canceled` (`TERMINAL_LEG_OUTCOMES`) | yes | yes |
+| answered (`answeredAt`) whatever its outcome | yes | by outcome |
+
+  The web text counts only placed legs and names only the roles placed (care staff, next-of-kin, or both). With none placed it says "KopiChat treated this call as an emergency. Open the case to see who was alerted." A response with no legs keeps today's sentence.
+- **E3.** Text reads as the last recorded state: "So far, 1 of 2 alert calls were answered; nobody has pressed 1." (never "joined"). `CallNowButton` keeps polling after the call ends while any leg is unsettled, for at most `FOLLOW_ALERTS_MS` = 2 minutes (`shouldKeepFollowing` in `apps/web/src/callNow.ts`). Basis: `ALERT_RING_TIMEOUT_SEC` = 45 in `services/telephony/src/bridge.ts`, so ringing and its callbacks settle well inside two minutes. An answered leg that stays on the line is not followed past the bound. Markup and styles unchanged.
+- **E4.** The privacy test asserts HTTP 200, the exact keys of each leg, and that a seeded address, name, number and provider id are absent.
+
+### Failing-first (round 1)
+
+`views.ts`, `callNow.ts` and `CallNowButton.tsx` were restored to `34be138`, the tests run (14 failed, 14 passed of 28), then restored. Failed on `34be138`: legs with `placed`/`settled` and exact keys, completed-without-answeredAt is answered, claimed/refused legs not placed, failed or rejected leg not placed, settled mapping, exact-field privacy test, and in `callNow.test.ts` the "so far" text, pressed-1 count, roles named, nobody phoned when none placed, and the four `shouldKeepFollowing` tests. Characterisation (passes on `34be138`): acknowledged only with `acknowledgedAt`, no `emergencyLegs` without legs, no-legs and empty-legs wording.
+
+### Known limitations (pre-existing, noted by review)
+
+- The web groups days by the Singapore start date and stops the streak at a reached day, so it can still differ from the API's today/yesterday unreached logic.
+- "Talked in" counts `silent_after_greeting` as reached, by `classifyMissedAttempt` policy.

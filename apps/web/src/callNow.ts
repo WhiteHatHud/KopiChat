@@ -11,12 +11,28 @@ export interface CallProgress {
   durationSec: number | null;
   endedBy: string | null;
   failureCode: string | null;
-  emergencyLegs?: { role: 'staff' | 'family'; outcome: string | null; answered: boolean; acknowledged: boolean }[];
+  /** Staff only. `placed`: a call was actually made; `settled`: nothing more is expected from the leg. No identifiers. */
+  emergencyLegs?: { role: 'staff' | 'family'; outcome: string | null; answered: boolean; acknowledged: boolean; placed: boolean; settled: boolean }[];
 }
 
 /** While a call is in one of these, the button keeps following it. */
 export function isManualCallActive(status: CallProgress['status']): boolean {
   return status === 'requested' || status === 'scheduled' || status === 'in_progress';
+}
+
+/**
+ * After the senior's call has ended, alert calls can still be ringing and a press of 1 can still be
+ * recorded. The ring timeout is 45 s (`ALERT_RING_TIMEOUT_SEC`, services/telephony/src/bridge.ts), so
+ * two minutes covers ringing and its callbacks; an answered leg may stay open longer, and the text
+ * then reads as the last recorded state.
+ */
+export const FOLLOW_ALERTS_MS = 120_000;
+
+/** Whether the button keeps polling. `terminalSince` is when the call was first seen ended. */
+export function shouldKeepFollowing(p: CallProgress, nowMs: number, terminalSince: number | null): boolean {
+  if (isManualCallActive(p.status)) return true;
+  if (terminalSince === null || !p.emergencyLegs?.some((leg) => !leg.settled)) return false;
+  return nowMs - terminalSince < FOLLOW_ALERTS_MS;
 }
 
 const NOT_PLACED: Record<string, string> = {
@@ -53,13 +69,15 @@ export function formatManualCallStatus(p: CallProgress, name: string): string {
     case 'completed':
       if (p.endedBy === 'emergency') {
         if (p.emergencyLegs?.length) {
-          // Picking up and pressing 1 are different facts: a voicemail picks up, and only a press is a person joining.
-          const n = p.emergencyLegs.length;
-          const answered = p.emergencyLegs.filter((leg) => leg.answered).length;
-          const joined = p.emergencyLegs.filter((leg) => leg.acknowledged).length;
-          const picked = `${answered} of ${n} alert ${n === 1 ? 'call was' : 'calls were'} answered`;
-          const pressed = joined ? `${joined} pressed 1 to join` : 'nobody has pressed 1 to join';
-          return `KopiChat treated this call as an emergency and phoned care staff and next-of-kin. ${picked}; ${pressed}.`;
+          // Picking up and pressing 1 are different facts: a voicemail picks up, and a press is a keypress, not a confirmed join.
+          // Only calls that were really placed count, and the legs can still change, so this is the last recorded state.
+          const placed = p.emergencyLegs.filter((leg) => leg.placed);
+          if (!placed.length) return 'KopiChat treated this call as an emergency. Open the case to see who was alerted.';
+          const who = [placed.some((l) => l.role === 'staff') && 'care staff', placed.some((l) => l.role === 'family') && 'next-of-kin'].filter(Boolean).join(' and ');
+          const n = placed.length;
+          const answered = placed.filter((leg) => leg.answered).length;
+          const pressed = placed.filter((leg) => leg.acknowledged).length;
+          return `KopiChat treated this call as an emergency and phoned ${who}. So far, ${answered} of ${n} alert ${n === 1 ? 'call was' : 'calls were'} answered; ${pressed ? `${pressed} pressed 1` : 'nobody has pressed 1'}.`;
         }
         return 'KopiChat treated this call as an emergency and phoned care staff and next-of-kin. Open the case to see who was alerted.';
       }

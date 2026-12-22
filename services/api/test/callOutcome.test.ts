@@ -64,26 +64,63 @@ describe('Call Now progress: emergency alert calls', () => {
     return { res, body: res.json(), ...ctx };
   };
 
+  const placedLeg = (recipient: 'staff' | 'family', to: string, extra: Record<string, unknown> = {}) => leg(recipient, to, { providerCallId: 'CA123', ...extra });
+
   it('tells an answered leg from one that pressed 1', async () => {
     const { body } = await progressOf({
       at: NOW.toISOString(),
       caseId: 'case-1',
       legs: [
-        leg('staff', STAFF_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString() }),
-        leg('family', FAMILY_LEG_TO, { outcome: 'completed', answeredAt: NOW.toISOString(), acknowledgedAt: NOW.toISOString() }),
-        leg('family', FAMILY_LEG_TO, { outcome: 'no_answer' }),
+        placedLeg('staff', STAFF_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString() }),
+        placedLeg('family', FAMILY_LEG_TO, { outcome: 'completed', answeredAt: NOW.toISOString(), acknowledgedAt: NOW.toISOString() }),
+        placedLeg('family', '+6591234503', { outcome: 'no_answer' }),
       ],
     });
     expect(body.emergencyLegs).toEqual([
-      { role: 'staff', outcome: 'answered', answered: true, acknowledged: false },
-      { role: 'family', outcome: 'completed', answered: true, acknowledged: true },
-      { role: 'family', outcome: 'no_answer', answered: false, acknowledged: false },
+      { role: 'staff', outcome: 'answered', answered: true, acknowledged: false, placed: true, settled: false },
+      { role: 'family', outcome: 'completed', answered: true, acknowledged: true, placed: true, settled: true },
+      { role: 'family', outcome: 'no_answer', answered: false, acknowledged: false, placed: true, settled: true },
     ]);
   });
 
   it('is acknowledged only where acknowledgedAt is set', async () => {
-    const { body } = await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs: [leg('staff', STAFF_LEG_TO, { outcome: 'completed', answeredAt: NOW.toISOString(), endedAt: NOW.toISOString() })] });
+    const { body } = await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs: [placedLeg('staff', STAFF_LEG_TO, { outcome: 'completed', answeredAt: NOW.toISOString(), endedAt: NOW.toISOString() })] });
     expect(body.emergencyLegs[0]).toMatchObject({ answered: true, acknowledged: false });
+  });
+
+  it('counts a completed leg as answered even when its answer callback never arrived (model: completed is an answered call)', async () => {
+    const { body } = await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs: [placedLeg('staff', STAFF_LEG_TO, { outcome: 'completed', endedAt: NOW.toISOString() })] });
+    expect(body.emergencyLegs[0]).toMatchObject({ outcome: 'completed', answered: true, acknowledged: false });
+  });
+
+  describe('which legs were actually placed', () => {
+    const only = async (legs: Record<string, unknown>[]) => (await progressOf({ at: NOW.toISOString(), caseId: 'case-1', legs })).body.emergencyLegs as { placed: boolean; settled: boolean }[];
+
+    it('does not call a claimed leg, or one refused for a demo destination, a placed call', async () => {
+      const legs = await only([
+        leg('staff', STAFF_LEG_TO, { claimedAt: NOW.toISOString(), attemptId: 'a1' }),
+        leg('family', FAMILY_LEG_TO, { error: 'Not a registered test destination' }),
+      ]);
+      expect(legs.map((l) => l.placed)).toEqual([false, false]);
+      // A claim is a dial in progress, so it is not settled; a refusal is final.
+      expect(legs.map((l) => l.settled)).toEqual([false, true]);
+    });
+
+    it('does not call a leg the provider could not place, or reported failed, a placed call', async () => {
+      const legs = await only([
+        leg('staff', STAFF_LEG_TO, { error: 'Twilio 500', retryable: true }),
+        placedLeg('family', FAMILY_LEG_TO, { outcome: 'failed', errorCode: '21211' }),
+      ]);
+      expect(legs).toEqual([
+        { role: 'staff', outcome: null, answered: false, acknowledged: false, placed: false, settled: true },
+        { role: 'family', outcome: 'failed', answered: false, acknowledged: false, placed: false, settled: true },
+      ].map((e) => expect.objectContaining(e)));
+    });
+
+    it('is settled once a placed leg has a final outcome, and not while it is ringing', async () => {
+      const legs = await only([placedLeg('staff', STAFF_LEG_TO, { outcome: 'ringing' }), placedLeg('family', FAMILY_LEG_TO, { outcome: 'busy' })]);
+      expect(legs).toEqual([expect.objectContaining({ placed: true, settled: false }), expect.objectContaining({ placed: true, settled: true })]);
+    });
   });
 
   it('has no emergencyLegs when the emergency rang nobody, as before', async () => {
@@ -91,16 +128,18 @@ describe('Call Now progress: emergency alert calls', () => {
     expect((await progressOf(undefined)).body).not.toHaveProperty('emergencyLegs');
   });
 
-  it('carries no phone number, name or address', async () => {
-    const { res } = await progressOf({
+  it('carries no phone number, name or provider id, and exactly the agreed fields', async () => {
+    const { res, body } = await progressOf({
       at: NOW.toISOString(),
       caseId: 'case-1',
-      legs: [leg('staff', STAFF_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString(), providerCallId: 'CA123' }), leg('family', FAMILY_LEG_TO, { outcome: 'ringing' })],
+      legs: [
+        placedLeg('staff', STAFF_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString(), address: '1 Example Road' }),
+        placedLeg('family', FAMILY_LEG_TO, { outcome: 'ringing' }),
+      ],
     });
-    expect(res.body).not.toContain(STAFF_LEG_TO);
-    expect(res.body).not.toContain(FAMILY_LEG_TO);
-    expect(res.body).not.toContain('Alice Tan');
-    expect(res.body).not.toContain('CA123');
+    expect(res.statusCode).toBe(200);
+    expect(body.emergencyLegs.map((l: object) => Object.keys(l).sort())).toEqual(Array(2).fill(['acknowledged', 'answered', 'outcome', 'placed', 'role', 'settled']));
+    for (const secret of [STAFF_LEG_TO, FAMILY_LEG_TO, 'Alice Tan', 'CA123', '1 Example Road']) expect(res.body).not.toContain(secret);
   });
 
   it('is not on what family see (characterisation: the family view never carried emergency legs)', async () => {
@@ -108,7 +147,7 @@ describe('Call Now progress: emergency alert calls', () => {
       call({
         id: '2026-10-01-0',
         conversation: { endedBy: 'emergency', at: NOW.toISOString() },
-        emergency: { at: NOW.toISOString(), caseId: 'case-1', legs: [leg('family', FAMILY_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString(), acknowledgedAt: NOW.toISOString() })] },
+        emergency: { at: NOW.toISOString(), caseId: 'case-1', legs: [placedLeg('family', FAMILY_LEG_TO, { outcome: 'answered', answeredAt: NOW.toISOString(), acknowledgedAt: NOW.toISOString() })] },
       } as never),
     ]);
     const res = await ctx.app.inject({ method: 'GET', url: '/api/family/residents/res-1/dashboard', ...ctx.as('familyPhone') });
