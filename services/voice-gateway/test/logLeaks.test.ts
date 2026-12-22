@@ -4,7 +4,7 @@ import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGatewayServer } from '../src/app.js';
 import { readStreamSignatureConfig } from '../src/streamSignature.js';
-import { setup, startMessage } from './fixtures.js';
+import { mediaMessage, setup, startMessage } from './fixtures.js';
 
 const SECRET = 'SYNTH_SECRET_9f3a';
 const URL_ = 'wss://gw.example.test/twilio/stream';
@@ -50,6 +50,8 @@ const VARIANTS = [
   `/twilio/stream/extra?x=${SECRET}`,
   `/%ZZ?x=${SECRET}`,
   `/twilio/stream?x=${SECRET}%ZZ`,
+  `/health?x=${SECRET}`,
+  `/healthz?x=${SECRET}`,
 ];
 
 describe.each<Mode>(['none', 'enforce'])('rejected targets leak no query string (signature %s)', (mode) => {
@@ -68,7 +70,7 @@ describe.each<Mode>(['none', 'enforce'])('rejected targets leak no query string 
     expect(logs.text()).not.toContain(SECRET);
   });
 
-  it.each(VARIANTS.filter((v) => !v.startsWith('/%ZZ')))('real socket upgrade %s', async (target) => {
+  it.each(VARIANTS)('real socket upgrade %s', async (target) => {
     const logs = capture();
     await gateway(logs, mode);
     await app!.listen({ port: 0, host: '127.0.0.1' });
@@ -123,5 +125,91 @@ describe('pre-admission store errors (fail closed, nothing client-supplied logge
     const refused = logs.lines.map((l) => JSON.parse(l) as Record<string, any>).find((l) => l.msg === 'rejected media stream');
     expect(refused).toMatchObject({ reason: 'start_error' });
     expect(refused?.reqId).toBeTruthy();
+  });
+});
+
+describe('transport-level errors and post-admission failures', () => {
+  it('a malformed request carrying a secret is not logged at trace level', async () => {
+    const logs = capture();
+    const ctx = await setup();
+    app = createGatewayServer({ ...ctx.deps, logger: { stream: logs.stream, level: 'trace' } });
+    await app.ready();
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as { port: number };
+    const net = await import('node:net');
+    await new Promise<void>((resolve) => {
+      const sock = net.connect(port, '127.0.0.1', () => {
+        sock.write(`GET /x?x=${SECRET} HTTP/1.1\r\nHost: a\r\nBad Header ${SECRET}\r\n\r\n`);
+      });
+      sock.on('data', () => undefined);
+      sock.on('error', () => resolve());
+      sock.on('close', () => resolve());
+      setTimeout(resolve, 1000);
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    // Fastify's default handler logs the error object, whose rawPacket is the request bytes (as numbers).
+    const secretBytes = [...Buffer.from(SECRET)].join(',');
+    expect(logs.text()).not.toContain(SECRET);
+    expect(logs.text()).not.toContain(secretBytes);
+    expect(logs.text()).not.toContain('rawPacket');
+    const line = logs.lines.map((l) => JSON.parse(l) as Record<string, any>).find((l) => l.msg === 'client error');
+    expect(line).toMatchObject({ code: 'HPE_INVALID_HEADER_TOKEN' });
+  });
+
+  it.each(['/health', '/healthz', '/nope'])('an upgrade to %s is refused before any route handler runs', async (path) => {
+    const logs = capture();
+    const ctx = await setup();
+    app = createGatewayServer({ ...ctx.deps, logger: { stream: logs.stream, level: 'info' } });
+    await app.ready();
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as { port: number };
+    const outcome = await new Promise<string>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}?x=${SECRET}`);
+      setTimeout(() => { ws.terminate(); resolve('timeout'); }, 1500);
+      ws.on('unexpected-response', (_req, res) => { res.destroy(); resolve(`http-${res.statusCode}`); });
+      ws.on('open', () => { ws.terminate(); resolve('open'); });
+      ws.on('error', () => resolve('refused'));
+    });
+    // Never the route's own 200: the upgrade is answered with a bare 404 (or the socket just closes).
+    expect(['http-404', 'refused']).toContain(outcome);
+    expect(logs.text()).not.toContain(SECRET);
+    const refused = logs.lines.map((l) => JSON.parse(l) as Record<string, any>).find((l) => l.msg === 'rejected upgrade');
+    expect(refused?.reqId ?? refused?.reason).toBeTruthy();
+  });
+
+  it('an upgrade to a malformed URL is closed promptly (not left to the start timeout)', async () => {
+    const logs = capture();
+    const ctx = await setup();
+    app = createGatewayServer({ ...ctx.deps, logger: { stream: logs.stream, level: 'info' }, startTimeoutMs: 60_000 });
+    await app.ready();
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as { port: number };
+    const started = Date.now();
+    const closed = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/%ZZ?x=${SECRET}`);
+      const t = setTimeout(() => { ws.terminate(); resolve(false); }, 2000);
+      ws.on('error', () => undefined);
+      ws.on('close', () => { clearTimeout(t); resolve(true); });
+    });
+    expect(closed).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(logs.text()).not.toContain(SECRET);
+  });
+
+  it('a failure after admission logs a fixed label and ids, never the exception text', async () => {
+    const logs = capture();
+    const ctx = await gateway(logs, 'none');
+    const ws = await app!.injectWS('/twilio/stream');
+    ws.send(startMessage());
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ctx.live.sessions).toHaveLength(1);
+    ctx.live.sessions[0]!.sendAudio = () => { throw new Error(`boom ${SECRET}`); };
+    for (let i = 0; i < 40; i++) ws.send(mediaMessage());
+    await new Promise((r) => setTimeout(r, 100));
+    ws.terminate();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(logs.text()).not.toContain(SECRET);
+    const line = logs.lines.map((l) => JSON.parse(l) as Record<string, any>).find((l) => l.msg === 'stream message failed');
+    expect(line?.reqId).toBeTruthy();
   });
 });

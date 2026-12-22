@@ -1,5 +1,6 @@
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from 'fastify';
+import type { Socket } from 'node:net';
 import { VoiceCallSession, type VoiceSessionDeps } from './session.js';
 import { STREAM_PATH, verifyStreamHandshake, type StreamSignatureConfig, type StreamVerdict } from './streamSignature.js';
 
@@ -50,9 +51,71 @@ function loggerOptions(logger: VoiceGatewayDeps['logger']) {
   return { ...base, serializers: { req: requestSerializer } };
 }
 
+/** True when the request asks for any protocol upgrade (Node routes those through the upgrade listener). */
+function isUpgrade(raw: FastifyRequest['raw']): boolean {
+  return typeof raw.headers?.upgrade === 'string' && raw.headers.upgrade !== '';
+}
+
+/**
+ * The socket of an upgrade request. A real request has `raw.socket`; the plugin's `injectWS` test double
+ * has none and hands its stream over under the plugin's private `ws-socket` symbol.
+ */
+function upgradeSocket(raw: FastifyRequest['raw']): Socket {
+  if (raw.socket) return raw.socket;
+  const key = Object.getOwnPropertySymbols(raw).find((k) => k.description === 'ws-socket');
+  return (key ? (raw as unknown as Record<symbol, Socket>)[key] : undefined) as Socket;
+}
+
+/**
+ * Answers an upgrade the gateway will not take with a fixed status line, then destroys the socket.
+ * The destroy is explicit (and forced after a second) so a refused socket never waits on a later
+ * timeout. Nothing from the request is written back.
+ */
+function refuseUpgrade(socket: Socket, status: 400 | 404): void {
+  const text = status === 404 ? 'Not Found' : 'Bad Request';
+  const force = setTimeout(() => socket.destroy(), 1000);
+  force.unref();
+  socket.once('close', () => clearTimeout(force));
+  if (socket.writable) socket.end(`HTTP/1.1 ${status} ${text}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`, () => socket.destroy());
+  else socket.destroy();
+}
+
 export function createGatewayServer(deps: VoiceGatewayDeps): FastifyInstance {
   const app = Fastify({
     logger: loggerOptions(deps.logger),
+    // Fastify's default handler logs the whole error at trace, and a parser error carries `rawPacket`,
+    // the request bytes. Only a fixed label and the parser's code are logged, then the socket closes.
+    clientErrorHandler: function (this: FastifyInstance, err: Error & { code?: string }, socket: Socket) {
+      if (err.code === 'ECONNRESET' || socket.destroyed) return;
+      this.log.info({ code: typeof err.code === 'string' ? err.code : 'unknown' }, 'client error');
+      if (socket.writable) {
+        const body = '{"error":"Bad Request"}';
+        socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Length: ${body.length}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n${body}`);
+      }
+      socket.destroy();
+    },
+    // A malformed URL (`/%ZZ`) is answered here, before any route or hook, and its message embeds the
+    // path. An upgrade socket would otherwise be left open: the plugin's cleanup and the session start
+    // timeout both sit behind routing.
+    frameworkErrors: (err, req, reply) => {
+      req.log.info({ reqId: req.id, code: err.code }, 'request refused');
+      if (isUpgrade(req.raw)) {
+        refuseUpgrade(upgradeSocket(req.raw), 400);
+        return;
+      }
+      return (reply as unknown as { code(n: number): { send(b: unknown): unknown } }).code(err.statusCode ?? 400).send({ error: 'Bad Request' });
+    },
+  });
+  // WebSocket upgrades are only meaningful on the stream route. The websocket plugin answers an upgrade
+  // to any other route by logging the raw URL and query, so such an upgrade is dropped before routing
+  // proceeds, with fixed fields only.
+  app.addHook('onRequest', async (req, reply) => {
+    if (!isUpgrade(req.raw)) return;
+    const path = (req.raw.url ?? '').split('?')[0];
+    if (path === STREAM_PATH) return;
+    req.log.info({ reqId: req.id, reason: 'not_stream_route' }, 'rejected upgrade');
+    reply.hijack();
+    refuseUpgrade(upgradeSocket(req.raw), 404);
   });
   // Fastify's default 404 and error logs embed the raw URL and the error message, which can echo it.
   app.setNotFoundHandler((req, reply) => {
@@ -122,12 +185,12 @@ export function createGatewayServer(deps: VoiceGatewayDeps): FastifyInstance {
         if (session.currentState === 'waiting') void session.finish('gateway_error');
       }, deps.startTimeoutMs ?? 10_000);
       socket.on('message', (data) => {
-        // After admission the ids are bound to a real call, so the message is kept for diagnosis.
-        session.onMessage(data.toString()).catch((err: Error) => req.log.error({ reqId: req.id, err: err.message }, 'stream message failed'));
+        // The exception text can quote client-controlled media or start data, so only a label and the request id are kept.
+        session.onMessage(data.toString()).catch(() => req.log.error({ reqId: req.id }, 'stream message failed'));
       });
       socket.on('close', () => {
         clearTimeout(timeout);
-        session.onSocketClosed().catch((err: Error) => req.log.error({ err: err.message }, 'stream close failed'));
+        session.onSocketClosed().catch(() => req.log.error({ reqId: req.id }, 'stream close failed'));
       });
     });
   });
