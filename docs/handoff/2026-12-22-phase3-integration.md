@@ -37,9 +37,35 @@ Java: `firebase-tools` 16 needs Java 25. `openjdk-25-jre-headless` 25.0.5.1 from
 - Twilio's signed URL form for `wss` and its behaviour after a refused upgrade. These need the owner-approved live steps in the plan.
 - `scripts/local-preview.mjs` uses `+6561230000` as the care-team placeholder. It was not confirmed to be an unassigned number. This is an optional follow-up.
 
+## Phase 3E (merged locally as `a81b2d7`, not pushed)
+
+`t3/phase3e-ws-signature-impl` adds the following. [Handoff](2026-12-22-phase3e-ws-signature-impl.md).
+- **Twilio Media Streams signature check** in `services/voice-gateway`:
+  - Modes `off`, `report` and `enforce`. `report` is for local and test use only, and on Cloud Run only `enforce` starts.
+  - In `enforce`, the request is refused before any store, session, Gemini or emergency work.
+  - Logs carry fixed fields only:
+    - unmatched routes, parser errors and failures before admission log no URL, query, header or client-supplied id;
+    - upgrades to any route other than `/twilio/stream` are refused;
+    - malformed-URL upgrades are closed within about 1 s.
+  - The signature helpers moved to `packages/cloud`, and `services/telephony` re-exports them.
+- **`test-phases` destination guard library** (`test-phases/lib/destinationGuard.mjs`, `dial.mjs`) with tests that use a mocked dialler. The three phase scripts are **not** wired yet; that waits for owner question Q13.
+
+Independent review: Sol Medium, three rounds. The verdict is approve with notes.
+- Rounds 1 and 2 found leaks of the query string, the URL and pre-admission ids into logs. These were fixed in `9c6f8d9` and `8f083373`.
+- Follow-up note 1: the test-only fallback in `app.ts` reads a private `@fastify/websocket` symbol for `injectWS`. A rename would throw in tests rather than close cleanly. Real upgrades use `raw.socket`.
+- Follow-up note 2: the existing `session.ts` catches for store, recording, emergency and breaker failures still log provider `err.message`. No path was found that copies a quote, audio or credential into them, but provider text is not sanitised. These catches predate Phase 3E.
+
+**Deploy hazard.** A gateway built from this `faheem` refuses to start on Cloud Run. `infra/deploy-voice-gateway.sh` does not yet pass `STREAM_SIGNATURE_MODE=enforce`, `PUBLIC_STREAM_URL`, `STREAM_SIGNATURE_FORMS` or the pinned token. Do not run that script until the approved infra changes and Gates A to C in plan section 3.7 land. Whether Cloud Run keeps traffic off a revision that fails to start has not been verified.
+
+| Command (on `a81b2d7`) | Result |
+| --- | --- |
+| `npm run check` | 119 files passed, 4 skipped; 2,037 passed, 64 skipped (2,101) |
+| `npm run build`, `npm run build -w @kopichat/web` | clean |
+| `npm run test:emulator` (Java 25) | 123 files, 2,101 passed, 0 failed |
+
 ## Next steps
 
-1. **Phase 3E** (local implementation of the signature check and the destination guard library) is running on its own branch. It needs Sol Medium security review before integration.
+1. **Phase 3E** is reviewed and merged locally (see above). Pushing `faheem` with it needs owner approval because of the deploy hazard.
 2. **Owner questions in plan section 14.** Q10 (stream-route request logging) and Q13 (wiring the guard into the three phase scripts) affect local code; the others gate live steps only.
 3. **Deploy-web workflow variables** (Phase 3A follow-up). Setting them still needs owner approval.
 
