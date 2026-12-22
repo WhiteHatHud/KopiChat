@@ -16,6 +16,7 @@
     "test:watch": "vitest --configLoader runner",
     "test:coverage": "vitest run --configLoader runner --coverage",
     "test:emulator": "firebase emulators:exec --only firestore,auth --project demo-kopichat \"npm test\"",
+    "test:emulator:store": "firebase emulators:exec --only firestore --project demo-kopichat \"vitest run --configLoader runner services/api/test/store.contract.test.ts packages/store/test/emulator services/telephony/test/emulator\"",
     "typecheck": "tsc -p tsconfig.test.json",
     "build": "tsc -b",
     "check": "npm run typecheck && npm run test",
