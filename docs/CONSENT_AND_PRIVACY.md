@@ -40,6 +40,7 @@ The public privacy page directs seniors and next-of-kin to their enrolling AAC c
 | Short plain-language summary per call | Yes | With mood-sharing consent (last 14 days) | [Code] API (`presentNokDashboard`) |
 | Mood status and companionship updates | Yes | With mood-sharing consent | [Code] API / analyzer |
 | Call times, connected or not, duration | Yes | Yes (last 14 days) | [Code] API |
+| Emergency alert call outcomes on Call Now: how many alert calls KopiChat dialled, how many were answered, and recorded presses of 1 | Yes, staff-only Call Now progress | **No** | [Code] API (`presentManualCallStatus`); per alert call: role, outcome, answered, recorded press of 1, dialled (`placed`), settled, plus whether nobody could be dialled; no phone numbers, names, addresses or provider ids |
 | Alerts sent to next-of-kin and case status | Yes | Yes | [Code] API |
 | Assigned AAC staff name and contact | Yes | Yes | [Code] API |
 

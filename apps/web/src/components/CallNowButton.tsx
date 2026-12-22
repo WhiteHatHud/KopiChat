@@ -2,10 +2,8 @@ import { useEffect, useState } from 'react';
 import { useAccount } from '../account';
 import { ApiError, requestJson } from '../api';
 import { useAuth } from '../auth';
-import { formatManualCallStatus, isManualCallActive, type CallProgress } from '../callNow';
+import { formatManualCallStatus, isManualCallActive, pollDecision, runPollStep, type CallProgress, type PollState } from '../callNow';
 import { formatSgPhone } from '../format';
-
-const POLL_MS = 3000;
 
 /**
  * Asks KopiChat to ring the senior now, through the same path as the daily call, and
@@ -24,15 +22,35 @@ export function CallNowButton({ residentId, name, phone, busyCallId }: { residen
     if (!callId) return;
     let stop = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Every request is decided by `pollDecision` when it is scheduled and when its timer fires, and
+    // `runPollStep` decides again after the token wait, so none starts late or after cleanup.
+    let state: PollState = { last: null, terminalSince: null, errors: 0 };
+    const decide = () => {
+      const d = pollDecision(state, performance.now());
+      state = d.state;
+      return d;
+    };
+    const schedule = () => {
+      const d = decide();
+      if (d.keep) timer = setTimeout(fire, d.delayMs);
+    };
+    const fire = () => {
+      if (!stop && decide().keep) void poll();
+    };
     const poll = async () => {
-      try {
-        const p = await requestJson<CallProgress>(`/api/residents/${residentId}/calls/${callId}`, await token());
-        if (stop) return;
-        setProgress(p);
-        if (isManualCallActive(p.status)) timer = setTimeout(() => void poll(), POLL_MS);
-      } catch {
-        if (!stop) timer = setTimeout(() => void poll(), POLL_MS);
-      }
+      const step = await runPollStep(
+        {
+          token,
+          request: (t) => requestJson<CallProgress>(`/api/residents/${residentId}/calls/${callId}`, t),
+          now: () => performance.now(),
+          isCancelled: () => stop,
+        },
+        state,
+      );
+      if (stop) return;
+      state = step.state;
+      if (step.progress) setProgress(step.progress);
+      schedule();
     };
     void poll();
     return () => {

@@ -60,9 +60,12 @@ import {
 import {
   checkCallMediaExpiry,
   evaluateSeniorCompanionship,
+  TERMINAL_LEG_OUTCOMES,
   type CallRecord,
   type CallWellbeing,
   type CaseEvent,
+  type EmergencyLeg,
+  type EmergencyLegOutcome,
   type Resident,
   type StoredCase,
 } from '@kopichat/store';
@@ -219,6 +222,19 @@ const attemptOf = (c: CallRecord): CheckInAttempt => ({
   ...(c.failure?.code ? { failureCode: c.failure.code } : {}),
 });
 
+/**
+ * Whether anyone spoke with the senior on this call, by the one rule the unreached list and the
+ * family view also use (`classifyMissedAttempt`): a call that ended `stream_dropped` or
+ * `gateway_error` is not a conversation that was held, whatever its status says.
+ */
+export type CallReach = 'reached' | 'missed' | 'service_fault' | 'pending';
+
+export function callReach(c: CallRecord): CallReach {
+  if (c.status === 'scheduled' || c.status === 'in_progress') return 'pending';
+  const miss = classifyMissedAttempt(attemptOf(c));
+  return miss === null ? 'reached' : miss === 'service_fault' ? 'service_fault' : 'missed';
+}
+
 function triedSentence(attempts: number, lastReached: string | null): string {
   const n = attempts === 1 ? 'Called once.' : `Called ${attempts} times.`;
   return lastReached ? `${n} Last talked on ${lastReached}.` : `${n} No call has connected in ${UNREACHED_LOOKBACK_DAYS} days.`;
@@ -363,6 +379,43 @@ export function presentIncompleteReviews(
 }
 
 /**
+ * One alert leg as staff may see it: no number, name, address or provider id, only what happened.
+ * "Placed" means KopiChat dialled it: the provider accepted the attempt. It does not mean it rang.
+ * Mapping from the stored leg (`EmergencyLeg`, `EmergencyLegOutcome` in packages/store/src/model.ts):
+ *
+ * | stored leg                                                         | placed | settled |
+ * | claimed (`claimedAt`), a transfer is dialling it                   | no     | no      |
+ * | refused for a demo destination (`error`, not retryable)            | no     | yes     |
+ * | provider rejected, retryable (`error` + `retryable`), not redialled | no     | no      |
+ * | `failed` with no id, no `ringingAt`, no `answeredAt`, no `acknowledgedAt` | no | yes |
+ * | `failed` with an id, `ringingAt`, `answeredAt` or `acknowledgedAt`  | yes    | yes     |
+ * | `accepted`, `ringing`, `answered`                                  | yes    | no      |
+ * | `completed`, `no_answer`, `busy`, `canceled`                       | yes    | yes     |
+ *
+ * `answered`: `answeredAt` set, or outcome `answered` or `completed` (the model defines `completed` as
+ * an answered call that ended, and a callback can arrive before the one that stamps `answeredAt`), or `acknowledgedAt` set (pressing 1
+ * needs a connected call, so a press is never shown against an unanswered call). Voicemail also
+ * answers: this says a phone was picked up, nothing more.
+ * `acknowledged`: `acknowledgedAt` only. It records a press of 1, not a confirmed conference join.
+ * `settled` is false while a placed leg can still change (`TERMINAL_LEG_OUTCOMES` ends it), and
+ * while an unplaced one is claimed or waiting for a retry.
+ */
+const DIALLED_OUTCOMES: ReadonlySet<EmergencyLegOutcome> = new Set(['accepted', 'ringing', 'answered', 'completed', 'no_answer', 'busy', 'canceled']);
+
+export function presentEmergencyLeg(leg: EmergencyLeg) {
+  const answered = Boolean(leg.answeredAt) || Boolean(leg.acknowledgedAt) || leg.outcome === 'answered' || leg.outcome === 'completed';
+  const placed = answered || Boolean(leg.providerCallId) || Boolean(leg.ringingAt) || (leg.outcome !== undefined && DIALLED_OUTCOMES.has(leg.outcome));
+  return {
+    role: leg.recipient,
+    outcome: leg.outcome ?? null,
+    answered,
+    acknowledged: Boolean(leg.acknowledgedAt),
+    placed,
+    settled: placed ? leg.outcome !== undefined && TERMINAL_LEG_OUTCOMES.has(leg.outcome) : !leg.claimedAt && !leg.retryable,
+  };
+}
+
+/**
  * One call's progress, for the "Call now" button to follow. Before the telephony service creates
  * the call record, it reads as `requested`, bounded by `STAFF_REQUEST_HOLD_MS`.
  */
@@ -394,6 +447,8 @@ export function presentManualCallStatus(callId: string, c: CallRecord | null, r:
     durationSec: c.durationSec ?? null,
     endedBy: c.conversation?.endedBy ?? null,
     failureCode: c.failure?.code ?? null,
+    ...(c.emergency?.legs ? { emergencyLegs: c.emergency.legs.map(presentEmergencyLeg) } : {}),
+    ...(c.emergency?.nobodyRung ? { emergencyNobodyRung: true } : {}),
   };
 }
 
@@ -482,10 +537,12 @@ export function presentCaseDetail(
     calls: shown.map((x) => {
       const media = states.get(x.id) ?? checkCallMediaExpiry(x, retention, now);
       const transcript = media.expired ? [] : (x.transcript ?? []);
+      const reach = callReach(x);
       return {
         id: x.id,
         startedAt: x.startedAt,
         status: x.status,
+        reach,
         trigger: x.trigger ?? null,
         requestedBy: x.requestedBy ?? null,
         durationSec: x.durationSec ?? null,
