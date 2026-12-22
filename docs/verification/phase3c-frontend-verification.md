@@ -1,0 +1,56 @@
+# Phase 3C: frontend functional verification of Workstream C
+
+Date: 2026-12-22. Base: `d0a5297` (`faheem`). Branch: `t3/phase3c-frontend-verification`.
+
+**Result: 1 defect (row status chip, scenario 3). Everything else passed.** No production code was changed.
+
+## Method
+
+- `PREVIEW_FIXTURE=scripts/preview-fixtures/call-outcomes.mjs npm run preview:local` (in-memory store, fictional seniors named "Sample Alpha"... "Sample Quebec", numbers `+65 9000 01xx` / `+65 9000 09xx`; the preview has no outbound workers). Viewed as the preview's default staff owner; family pages use the preview's `demo-family` sign-in.
+- Browser: headless Chromium driven by Playwright (`scripts/preview-fixtures/verify-call-outcomes.mjs`). The Playwright MCP and Chrome DevTools MCP could not start (no Chrome at `/opt/google/chrome`), so a cached Chromium and an existing `playwright-core` from the npx cache were used from a script outside the repo. No dependency was added.
+- Polling checks use Playwright's fake clock (`page.clock`) and request interception (`page.route`) to inject 503s or flip leg state. Times below are fake-clock seconds, with about ±1 s resolution.
+- Fixture residents: `p3c-reach-a/b/c` (each with a case) for the case page; `p3c-now-*` (each holding a live staff call slot, so Call Now on `/staff/residents` follows it).
+
+## Results
+
+| # | Scenario | Expected | Observed | Evidence | Result |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Case A: reached, missed, service fault, pending mix (7 calls) | "Talked in 1 of 7"; Calls indicator "Call failed (our side)" | "Talked in 1 of 7"; "Calls: Call failed (our side)" | `case-a-calls.png` | pass |
+| 2 | Case B: three misses (no answer, no answer, carrier failure), then reached | "Talked in 2 of 5"; "No call for 3 days"; not our fault | "Talked in 2 of 5"; "Calls: No call for 3 days" | `case-b-calls.png` | pass |
+| 2b | Case C: reached today | "Talked in 3 of 3"; "Reached today" | as expected | (text only) | pass |
+| 3 | Row status chip for a call that ended `stream_dropped` / `gateway_error` (status `completed`) | Not shown as "Talked": the same screen counts it as not reached | Row says **"Talked"** (Yesterday 0:08, 18 Dec 0:03) while the header says "Talked in 1 of 7" | `case-a-calls.png` | **FAIL (defect D1)** |
+| 3b | Pending, missed, failed rows | "In progress", "No answer", "Could not connect" | as expected; staff-call miss does not add a missed day | `case-a-calls.png` | pass |
+| 4 | Call Now, `stream_dropped` | "The call dropped because of a technical problem on our side." | exact text | `callnow-dropped.png` | pass |
+| 5a | Emergency completed, `nobodyRung` | "KopiChat treated this call as an emergency. Open the case for alert details." | exact text | text capture | pass |
+| 5b | Emergency completed, no legs | same neutral text | exact text | text capture | pass |
+| 5c | Dialled, none answered (staff + family) | "...dialled care staff and next-of-kin. So far, 0 of 2 alert calls were answered. No press of 1 has been recorded." | exact text | `callnow-none-answered.png` | pass |
+| 5d | Answered, no press | "So far, 1 of 2 alert calls was answered. No press of 1 has been recorded." | exact text | `callnow-answered-nopress.png` | pass |
+| 5e | Press of 1 recorded | "...1 of 2 ... was answered. 1 press of 1 has been recorded." | exact text | `callnow-pressed.png` | pass |
+| 5f | Staff-only / family-only legs | "dialled care staff." / "dialled next-of-kin." | exact text, each | text capture | pass |
+| 5g | In progress, legs ringing/accepted | "Uncle Mike may need help now. KopiChat is alerting care contacts to join the call." | exact text | `callnow-wip-ringing.png` | pass |
+| 5h | In progress, all legs settled, none answered | "...KopiChat’s alert calls were not answered; open the case." | exact text | `callnow-wip-unanswered.png` | pass |
+| 5i | In progress, `nobodyRung` | "...could not reach any care contact automatically; open the case." | exact text | `callnow-wip-nobody.png` | pass |
+| 5j | In progress, one answered and settled, none pressed | "...So far, 1 of 2 alert calls was answered. No press of 1 has been recorded." (no "alerting") | exact text | text capture | pass |
+| 5k | In progress, answered leg still open with a press | "alerting care contacts" while a leg is unsettled | exact text | text capture | pass |
+| 5l | Completed, leg still ringing | last recorded state, "0 of 1 alert call were answered" | text as designed (see nit N1) | text capture | pass |
+| 6 | Family dashboard (17 fixture seniors incl. the emergency ones), rendered page and every `/api/family/*` response | No `emergencyLegs`, `emergencyNobodyRung`/`nobodyRung`, `reach`, `acknowledged`, `placed`, `settled`, `providerCallId` keys; no leg, resident or next-of-kin number | No such key anywhere (recursive key check); no `+65 9000...` number in any payload or page. Dropped-stream and missed calls are `connected: false`; the pending call is not listed. The only phone is `staff.phone`, the care team's own line behind "Call the care team" (existing, views.ts:821) | `family-dashboard-emergency.png` | pass (see note N2) |
+| 7a | Ended call, all legs settled | Polling stops at once | 0 further requests in 60 s | script output | pass |
+| 7b | Ended call, leg stays unsettled | Follows about 2 minutes, then stops | 3 s cadence, last request at 116 s, none in the next 84 s | script output | pass |
+| 7c | Ended call, legs settle at t=40 s | Stops after the settled response | last request at 41 s, none to 90 s | script output | pass |
+| 7d | Ended call, requests fail from t=10 s | Backs off, no request after the 2-minute window | gaps 3, 6, 12, 24, 30, 30 s (requests at 11, 13, 19, 31, 55, 85, 115); none after | script output | pass |
+| 7e | Active call, requests fail t=1 to 100 s | Backoff 3, 6, 12, 24, 30 s, capped; recovers at the first success; back to 3 s | requests at 2, 4, 10, 22, 46, 76, 106 (gaps 2*, 6, 12, 24, 30, 30); first success at 106, then 110, 113, 116... (3 s); status text reappears | script output | pass |
+
+\* The first gap reads 2 s because of the clock-step resolution; the code returns 3 s for the first error.
+
+Evidence PNGs: `docs/verification/evidence/phase3c/` (10 files, all fictional data; the family screenshot shows the preview banner "Fictional seniors... No calls or emails").
+
+## Defect
+
+**D1 (apps/web, not fixed here).** `apps/web/src/components/CaseCalls.tsx`: `CallRow` takes its chip from `formatCallStatus(call.status)` and `CALL_SEVERITY[call.status]`, and never reads `call.reach`. A call that ended `stream_dropped` or `gateway_error` has status `completed`, so its row shows a green "Talked" chip (and "No notes for this call."), while "Talked in N of M" in the same card and the Calls indicator already treat it as a service fault. Repro: case page for `p3c-reach-a`, Calls card, rows "Yesterday" (0:08) and "18 Dec" (0:03). Evidence: `case-a-calls.png`. Suggested fix (for the owner of `apps/web`): when `reach` is `service_fault`, show a "Technical problem" chip with the `system` severity, and add a `CaseCalls` test or story.
+
+## Notes and nits
+
+- **N1.** "0 of 1 alert call were answered": the "was/were" choice treats 0 as plural. Wording only.
+- **N2.** The family payload carries `staff.phone` by design. The brief's "no phone numbers" is read as: no alert-leg, resident or next-of-kin numbers. Say so if the owner wants the care-team line hidden too.
+- The Residents page polls every held call at the same time. That is how the fixture shows many states on one page, not a product scenario.
+- Not covered: a real Twilio callback, the 45 s ring timeout, or a press of 1 arriving after the window (documented best effort in the implementation handoff).
