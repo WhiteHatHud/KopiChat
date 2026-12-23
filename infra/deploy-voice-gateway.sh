@@ -2,10 +2,11 @@
 # Deploys the Voice Gateway (Twilio Media Streams <-> Gemini Live) and, once it has been read back and found
 # ready, points telephony at it. Run deploy-telephony.sh first. Safe to re-run.
 #
-# Order (plan 3.7): Gate A before anything changes; deploy; a FATAL health check; dispatch confirmed PAUSED;
-# Gate B read-back of the gateway; only then telephony's VOICE_STREAM_URL; then Gate B over both services. Cloud
-# Scheduler is never enabled here: it stays paused until Gate C (an owner-approved confirmation call) and the
-# separately invoked infra/enable-dispatch.sh.
+# Order (plan 3.7): Gate A before anything changes; dispatch (Cloud Scheduler) and the call queue confirmed PAUSED,
+# because on a redeploy telephony already points at this URL; deploy; a FATAL health check; Gate B read-back of the
+# gateway; only then telephony's VOICE_STREAM_URL; then Gate B over both services. Cloud Scheduler is never enabled
+# here and the call queue is left paused: both wait for Gate C (an owner-approved confirmation call) and the
+# operator steps in infra/enable-dispatch.sh. The emergency queue is never touched.
 #
 # Usage:
 #   PROJECT_ID=my-project RECORDINGS_BUCKET=my-bucket \
@@ -103,6 +104,12 @@ echo "==> Checking prerequisites"
 gcloud storage buckets describe "gs://${RECORDINGS_BUCKET}" >/dev/null \
   || { echo "Bucket gs://${RECORDINGS_BUCKET} not found." >&2; exit 1; }
 
+# On a redeploy telephony already points at this gateway, so the new revision is on the live call path the moment it
+# serves. Dispatch and the call queue are therefore paused, and confirmed, before anything is built or deployed.
+echo "==> Pausing dispatch and the call queue"
+pause_dispatch "$PROJECT_ID" "$TASKS_REGION" || { echo "Cloud Scheduler dispatch could not be confirmed paused. Nothing was deployed." >&2; exit 1; }
+pause_call_queue "$PROJECT_ID" "$TASKS_REGION" || { echo "The call queue could not be confirmed paused. Nothing was deployed." >&2; exit 1; }
+
 echo "==> Service account"
 gcloud iam service-accounts describe "$RUNTIME_SA" >/dev/null 2>&1 \
   || gcloud iam service-accounts create kopichat-voice --display-name "KopiChat voice gateway (Cloud Run runtime)"
@@ -147,20 +154,14 @@ echo "==> Health check"
 # A failed check is fatal and stops here: `cmd && echo` would not (set -e ignores a failure in an && list), and the next
 # step is the one that attaches the call path.
 curl -fsS "${GATEWAY_URL}/health" || {
-  echo "The gateway health check failed. Telephony was NOT pointed at it and Cloud Scheduler was not touched." >&2
+  echo "The gateway health check failed. This run did not change VOICE_STREAM_URL (on a redeploy telephony may already point at this gateway). Cloud Scheduler dispatch and the call queue are paused and stay paused." >&2
   exit 1
 }
 echo
 
-echo "==> Dispatch stays paused"
-pause_dispatch "$PROJECT_ID" "$TASKS_REGION" || {
-  echo "Cloud Scheduler dispatch could not be confirmed paused. Telephony was NOT pointed at the gateway." >&2
-  exit 1
-}
-
 echo "==> Gate B, gateway side (before telephony is attached)"
 gateway_readback "$PROJECT_ID" "$REGION" || {
-  echo "Gate B (gateway side) did not pass. Telephony was NOT pointed at the gateway; dispatch remains paused." >&2
+  echo "Gate B (gateway side) did not pass. This run did not change VOICE_STREAM_URL; dispatch and the call queue remain paused." >&2
   exit 1
 }
 
@@ -169,12 +170,15 @@ gcloud run services update "$TELEPHONY" --project "$PROJECT_ID" --region "$TASKS
   --update-env-vars "$ATTACH_ENV" >/dev/null
 
 echo "==> Gate B, gateway and telephony"
-REGION="$TASKS_REGION" GATEWAY_REGION="$REGION" infra/gate-b-readback.sh || {
-  echo "Gate B did not pass after telephony was pointed at the gateway. Cloud Scheduler dispatch remains paused: do not enable it." >&2
+# The gateway region goes first: assignments in a prefix list are expanded left to right, so naming REGION first would
+# hand the gateway read the telephony region.
+GATEWAY_REGION="$REGION" REGION="$TASKS_REGION" infra/gate-b-readback.sh || {
+  echo "Gate B did not pass after telephony was pointed at the gateway. Dispatch and the call queue remain paused: do not enable them." >&2
   exit 1
 }
 
 echo "Deployed: ${GATEWAY_URL}"
-echo "Gate B passed on both services. Cloud Scheduler dispatch is PAUSED and this script leaves it paused."
+echo "Gate B passed on both services. Cloud Scheduler dispatch and the call queue (${CALL_QUEUE_NAME}) are PAUSED and this script leaves them paused."
 echo "Next: Gate C, an owner-approved confirmation call on this exact configuration (staff Call now to a registered test phone, accepted:<label>)."
+echo "That call needs the queue: after checking its backlog, resume it deliberately (gcloud tasks queues resume ${CALL_QUEUE_NAME} --location ${TASKS_REGION}); resuming releases anything queued."
 echo "Only after Gate C passes and the owner approves, enable scheduled calls with infra/enable-dispatch.sh (see its header)."

@@ -293,23 +293,74 @@ const changes = (calls: Call[]) => calls.filter((c) => isMutating(c) && !(c.argv
 const idx = (calls: Call[], pred: (c: Call) => boolean) => calls.findIndex(pred);
 const isScheduler = (verb: string) => (c: Call) => c.argv[0] === 'scheduler' && c.argv[1] === 'jobs' && (verb === '*' || c.argv.includes(verb) || c.argv[2] === verb);
 const schedulerVerbs = (calls: Call[]) => calls.filter(isScheduler('*')).map((c) => `${c.argv[2]}`);
+const isQueueVerb = (verb: string, queue = 'outbound-calls') => (c: Call) => c.argv[0] === 'tasks' && c.argv[1] === 'queues' && c.argv[2] === verb && c.argv[3] === queue;
 const isGatewayReadBack = (c: Call) => c.argv.join(' ').startsWith('run services describe kopichat-voice-gateway') && c.argv.includes('--format=json');
 const isTelephonyReadBack = (c: Call) => c.argv.join(' ').startsWith('run services describe kopichat-telephony') && c.argv.includes('--format=json');
 
 describe('deploy-voice-gateway.sh: nothing reaches the call path before the gateway is verified', () => {
-  it('a failed health check is fatal: no read-back, no telephony change, no scheduler call, exit non-zero', () => {
+  it('a failed health check is fatal: dispatch and the call queue are already paused, nothing is resumed, telephony is not touched, exit non-zero', () => {
     const sb = makeSandbox();
     const r = sb.run(GATEWAY, { ...BASE, STUB_HEALTH_FAIL: '1' });
     expect(r.status).not.toBe(0);
     const calls = sb.gcloudCalls();
-    expect(deployCall(calls, 'kopichat-voice-gateway')).toBeDefined();
+    const deploy = idx(calls, (c) => c.argv[0] === 'run' && c.argv[1] === 'deploy');
+    expect(deploy).toBeGreaterThanOrEqual(0);
+    expect(idx(calls, isScheduler('pause'))).toBeGreaterThanOrEqual(0);
+    expect(idx(calls, isQueueVerb('pause'))).toBeGreaterThanOrEqual(0);
+    expect(schedulerVerbs(calls)).not.toContain('resume');
+    expect(calls.filter(isQueueVerb('resume'))).toEqual([]);
     expect(telephonyUpdate(calls)).toBeUndefined();
-    expect(calls.filter(isScheduler('*'))).toEqual([]);
     expect(calls.filter((c) => isGatewayReadBack(c) || isTelephonyReadBack(c))).toEqual([]);
     expect(r.stdout + r.stderr).not.toMatch(/Deployed:/);
+    // a redeploy may already be live on this URL: the message must not claim telephony was never pointed at it
+    expect(r.stderr).toMatch(/did not change VOICE_STREAM_URL/);
+    expect(r.stderr).toMatch(/paused/);
   });
 
-  it('reads the new gateway revision back, with dispatch confirmed paused, BEFORE telephony is attached', () => {
+  it('pauses dispatch and the call queue, confirmed, BEFORE the new revision is deployed (a redeploy is already on the live call path)', () => {
+    const sb = makeSandbox();
+    expect(sb.run(GATEWAY, BASE).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const deploy = idx(calls, (c) => c.argv[0] === 'run' && c.argv[1] === 'deploy');
+    const build = idx(calls, (c) => c.argv[0] === 'builds');
+    for (const pause of [idx(calls, isScheduler('pause')), idx(calls, isQueueVerb('pause'))]) {
+      expect(pause).toBeGreaterThanOrEqual(0);
+      expect(pause).toBeLessThan(build);
+      expect(pause).toBeLessThan(deploy);
+    }
+    expect(calls.slice(0, deploy).some((c) => c.argv.join(' ').startsWith('tasks queues describe outbound-calls') && c.argv.includes('value(state)'))).toBe(true);
+    expect(calls.slice(0, deploy).some((c) => isScheduler('describe')(c) && c.argv.includes('value(state)'))).toBe(true);
+  });
+
+  it('never touches the emergency queue state', () => {
+    const sb = makeSandbox();
+    expect(sb.run(GATEWAY, BASE).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    expect(calls.filter((c) => c.argv[0] === 'tasks' && c.argv[1] === 'queues' && ['pause', 'resume', 'purge'].includes(c.argv[2]!) && c.argv[3] !== 'outbound-calls')).toEqual([]);
+  });
+
+  it('stops before the build and the deploy when the call queue cannot be confirmed paused', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GATEWAY, { ...BASE, STUB_QUEUE_STUCK: '1' });
+    expect(r.status).not.toBe(0);
+    const calls = sb.gcloudCalls();
+    expect(calls.filter((c) => c.argv[0] === 'builds' || (c.argv[0] === 'run' && c.argv[1] === 'deploy'))).toEqual([]);
+    expect(telephonyUpdate(calls)).toBeUndefined();
+  });
+
+  it.each([[undefined], ['europe-west1']])('reads each service back in its own region (gateway region %s)', (gatewayRegion) => {
+    const sb = makeSandbox();
+    expect(sb.run(GATEWAY, { ...BASE, GATEWAY_REGION: gatewayRegion }).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const gw = calls.filter(isGatewayReadBack);
+    const tel = calls.filter(isTelephonyReadBack);
+    expect(gw.length).toBeGreaterThanOrEqual(2);
+    expect(tel.length).toBeGreaterThanOrEqual(1);
+    for (const c of gw) expect(flagValue(c.argv, '--region')).toBe(gatewayRegion ?? 'us-central1');
+    for (const c of tel) expect(flagValue(c.argv, '--region')).toBe('asia-southeast1');
+  });
+
+  it('reads the new gateway revision back BEFORE telephony is attached', () => {
     const sb = makeSandbox();
     expect(sb.run(GATEWAY, BASE).status).toBe(0);
     const calls = sb.gcloudCalls();
@@ -318,12 +369,9 @@ describe('deploy-voice-gateway.sh: nothing reaches the call path before the gate
     const readBack = idx(calls, isGatewayReadBack);
     const attach = idx(calls, (c) => c.argv[0] === 'run' && c.argv[2] === 'update' && c.argv[3] === 'kopichat-telephony');
     expect(deploy).toBeGreaterThanOrEqual(0);
-    expect(pause).toBeGreaterThan(deploy);
+    expect(pause).toBeLessThan(deploy);
     expect(readBack).toBeGreaterThan(deploy);
     expect(attach).toBeGreaterThan(readBack);
-    expect(attach).toBeGreaterThan(pause);
-    // the pause was confirmed by a read of the job state before the attach
-    expect(calls.slice(pause, attach).some((c) => isScheduler('describe')(c) && c.argv.includes('value(state)'))).toBe(true);
   });
 
   it.each([
@@ -341,18 +389,29 @@ describe('deploy-voice-gateway.sh: nothing reaches the call path before the gate
     expect(telephonyUpdate(sb.gcloudCalls())).toBeUndefined();
   });
 
-  it('does not take a failed scheduler read for "no job": it stops before the attach', () => {
+  it('does not take a failed scheduler read for "no job": it stops before the deploy', () => {
     const sb = makeSandbox();
     const r = sb.run(GATEWAY, { ...BASE, STUB_SCHEDULER_UNREADABLE: '1' });
     expect(r.status).not.toBe(0);
-    expect(telephonyUpdate(sb.gcloudCalls())).toBeUndefined();
+    const calls = sb.gcloudCalls();
+    expect(deployCall(calls, 'kopichat-voice-gateway')).toBeUndefined();
+    expect(telephonyUpdate(calls)).toBeUndefined();
   });
 
-  it('stops before the attach when the scheduler job cannot be confirmed paused', () => {
+  it('does not take a job that reports no state for "no job": it stops before the deploy', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GATEWAY, { ...BASE, STUB_JOB_STATE_EMPTY: '1' });
+    expect(r.status).not.toBe(0);
+    expect(deployCall(sb.gcloudCalls(), 'kopichat-voice-gateway')).toBeUndefined();
+  });
+
+  it('stops before the deploy when the scheduler job cannot be confirmed paused', () => {
     const sb = makeSandbox();
     const r = sb.run(GATEWAY, { ...BASE, STUB_JOB_STATE: 'ENABLED' });
     expect(r.status).not.toBe(0);
-    expect(telephonyUpdate(sb.gcloudCalls())).toBeUndefined();
+    const calls = sb.gcloudCalls();
+    expect(deployCall(calls, 'kopichat-voice-gateway')).toBeUndefined();
+    expect(telephonyUpdate(calls)).toBeUndefined();
   });
 
   it('completes the cross-service Gate B after the attach, while dispatch stays paused, and says so', () => {
@@ -401,6 +460,36 @@ describe('deploy-telephony.sh: dispatch is never left enabled', () => {
     expect(update).toBeGreaterThan(pause);
     expect(schedulerVerbs(calls)).not.toContain('resume');
     expect(schedulerVerbs(calls)).not.toContain('create');
+  });
+
+  it('enables the scheduler API before the first scheduler call, and pauses dispatch and the call queue before the build and the rollout', () => {
+    const sb = makeSandbox();
+    expect(sb.run(TELEPHONY, TB).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const enable = idx(calls, (c) => c.argv[0] === 'services' && c.argv[1] === 'enable');
+    const firstScheduler = idx(calls, isScheduler('*'));
+    const build = idx(calls, (c) => c.argv[0] === 'builds');
+    const deploy = idx(calls, (c) => c.argv[0] === 'run' && c.argv[1] === 'deploy');
+    expect(enable).toBeGreaterThanOrEqual(0);
+    expect(firstScheduler).toBeGreaterThan(enable);
+    const queuePause = idx(calls, isQueueVerb('pause'));
+    expect(queuePause).toBeGreaterThanOrEqual(0);
+    expect(queuePause).toBeLessThan(build);
+    expect(idx(calls, isScheduler('pause'))).toBeLessThan(build);
+    expect(deploy).toBeGreaterThan(build);
+    expect(calls.filter(isQueueVerb('resume'))).toEqual([]);
+  });
+
+  it('fails when the call queue cannot be confirmed paused, before the build', () => {
+    const sb = makeSandbox();
+    expect(sb.run(TELEPHONY, { ...TB, STUB_QUEUE_STUCK: '1' }).status).not.toBe(0);
+    expect(sb.gcloudCalls().filter((c) => c.argv[0] === 'builds')).toEqual([]);
+  });
+
+  it('does not take a job that reports no state for "no job"', () => {
+    const sb = makeSandbox();
+    expect(sb.run(TELEPHONY, { ...TB, STUB_JOB_STATE_EMPTY: '1' }).status).not.toBe(0);
+    expect(sb.gcloudCalls().filter((c) => c.argv[0] === 'builds')).toEqual([]);
   });
 
   it('does not create the job on a fresh install (a created job is enabled)', () => {
@@ -484,6 +573,24 @@ describe('infra/enable-dispatch.sh: the separate, confirmed step', () => {
     expect(resume).toBeGreaterThan(idx(calls, isGatewayReadBack));
     expect(resume).toBeGreaterThan(idx(calls, isTelephonyReadBack));
     expect(changes(calls).map((c) => c.argv.slice(0, 3).join(' '))).toEqual(['scheduler jobs resume']);
+  });
+
+  it.each([['PAUSED'], ['DISABLED'], ['']])('refuses while the call queue reads %j, before any change: resume it deliberately first', (state) => {
+    const sb = makeSandbox();
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM, STUB_QUEUE_STATE: state || 'UNKNOWN' });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/call queue/i);
+    expect(r.stderr).toMatch(/tasks queues resume/);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it.each([[undefined, undefined], ['europe-west1', 'asia-east1']])('reads each service and the queue in its own region (gateway %s, telephony %s)', (gatewayRegion, region) => {
+    const sb = makeSandbox();
+    expect(sb.run(ENABLE, { ...EBASE, ...CONFIRM, GATEWAY_REGION: gatewayRegion, REGION: region }).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    for (const c of calls.filter(isGatewayReadBack)) expect(flagValue(c.argv, '--region')).toBe(gatewayRegion ?? 'us-central1');
+    for (const c of calls.filter(isTelephonyReadBack)) expect(flagValue(c.argv, '--region')).toBe(region ?? 'asia-southeast1');
+    expect(calls.filter(isScheduler('resume')).every((c) => flagValue(c.argv, '--location') === (region ?? 'asia-southeast1'))).toBe(true);
   });
 
   it('creates the job, enabled, when it does not exist yet', () => {

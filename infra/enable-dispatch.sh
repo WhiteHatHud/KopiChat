@@ -9,7 +9,13 @@
 #   2. The owner's explicit approval to enable scheduled calls (a separate decision from the deploy and from the call).
 # Setting the variable below is how you state that both are true; it is not a check that they are.
 #
-# It then re-reads Gate B (read-only, both services) and enables dispatch only if that still passes.
+# It then re-reads Gate B (read-only, both services) and enables dispatch only if that still passes AND the call
+# queue (`outbound-calls`) reads RUNNING. The deploy scripts leave that queue paused (staff "Call now", retries and
+# scheduled dispatch all use it). Resuming it is a separate, deliberate operator step, because it releases whatever
+# is queued: look at the backlog first, then
+#   gcloud tasks queues resume outbound-calls --location <telephony region>
+# The Gate C confirmation call needs the queue running, which is why the queue comes before this script, not after.
+# The emergency queue is never paused or resumed by any script here.
 #
 #   PROJECT_ID=... STREAM_SIGNATURE_FORMS=wss+wss_slash TWILIO_AUTH_TOKEN_SECRET_VERSION=3 \
 #     [TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION=4] [REGION=asia-southeast1] [GATEWAY_REGION=us-central1] \
@@ -43,6 +49,13 @@ REGION="$REGION" GATEWAY_REGION="$GATEWAY_REGION" infra/gate-b-readback.sh || {
   echo "Gate B did not pass: dispatch was NOT enabled." >&2
   exit 1
 }
+
+echo "==> Call queue"
+queue="$(queue_state "$PROJECT_ID" "$REGION")" || { echo "Cannot read the state of the call queue ${CALL_QUEUE_NAME}: dispatch was NOT enabled." >&2; exit 1; }
+if [[ "$queue" != RUNNING ]]; then
+  echo "The call queue ${CALL_QUEUE_NAME} is not RUNNING, so dispatch was NOT enabled. After checking its backlog, resume it deliberately (gcloud tasks queues resume ${CALL_QUEUE_NAME} --project ${PROJECT_ID} --location ${REGION}), run the Gate C confirmation call, then run this script." >&2
+  exit 1
+fi
 
 echo "==> Enabling dispatch"
 state="$(dispatch_state "$PROJECT_ID" "$REGION")" || { echo "Cannot tell whether ${DISPATCH_JOB} exists: dispatch was NOT enabled." >&2; exit 1; }

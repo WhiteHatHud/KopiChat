@@ -9,9 +9,10 @@
 # (unset: the flag is not passed). The stream URL is not an input: it comes from the same definition
 # deploy-voice-gateway.sh uses (infra/streamDeploy.mjs). Gate A (plan 3.7) runs before anything is changed.
 #
-# Cloud Scheduler dispatch is never enabled here. An existing `kopichat-dispatch` job is paused before the new
-# revision rolls out, updated while paused and confirmed PAUSED; a missing job is NOT created (a created job is
-# enabled and fires within a minute). infra/enable-dispatch.sh, a separate step that needs Gate B and an
+# Cloud Scheduler dispatch is never enabled here. An existing `kopichat-dispatch` job is paused before anything is
+# built or rolled out, updated while paused and confirmed PAUSED; a missing job is NOT created (a created job is
+# enabled and fires within a minute). The `outbound-calls` queue is paused too and left paused (staff "Call now" and
+# retries use it); the emergency queue is not touched. infra/enable-dispatch.sh, a separate step that needs Gate B and an
 # owner-confirmed Gate C, creates or resumes it.
 #
 # When the voice gateway already exists, this script re-points VOICE_STREAM_URL at it. It does so only after a
@@ -78,14 +79,15 @@ DERIVED=(
 TELEPHONY_ENV="$(node infra/stream-config.mjs render telephony-env "${DERIVED[@]}")"
 TELEPHONY_SECRETS="$(node infra/stream-config.mjs render telephony-secrets)"
 
-# Before a new revision can dial, dispatch is paused (and confirmed). Nothing below enables it.
-echo "==> Pausing dispatch"
-pause_dispatch "$PROJECT_ID" "$REGION" || exit 1
-
 echo "==> Enabling APIs"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   cloudtasks.googleapis.com cloudscheduler.googleapis.com secretmanager.googleapis.com \
   firestore.googleapis.com iamcredentials.googleapis.com
+
+# Before anything is built or rolled out, dispatch is paused and confirmed (the scheduler API is enabled just above,
+# or the job could not be read). Nothing below enables it. The call queue is paused after it is created, below.
+echo "==> Pausing dispatch"
+pause_dispatch "$PROJECT_ID" "$REGION" || exit 1
 
 echo "==> Checking prerequisites"
 for s in "${SECRETS[@]}"; do
@@ -138,6 +140,9 @@ if gcloud tasks queues describe "$QUEUE" --location "$REGION" >/dev/null 2>&1; t
 else
   gcloud tasks queues create "$QUEUE" "${QUEUE_FLAGS[@]}"
 fi
+# Paused, confirmed, and left paused: staff "Call now" and retries use this queue as well as the scheduled dispatch.
+# Resuming it releases what is queued, so it is an explicit operator step (see infra/enable-dispatch.sh).
+pause_call_queue "$PROJECT_ID" "$REGION" || exit 1
 
 echo "==> Building image"
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/telephony:$(date +%Y%m%d-%H%M%S)"
@@ -172,4 +177,4 @@ curl -fsS "${URL}/health" || {
 }
 echo
 echo "Deployed: ${URL}"
-echo "Dispatch stays paused. Scheduled calls are enabled only by infra/enable-dispatch.sh, after Gate B and an owner-confirmed Gate C."
+echo "Dispatch and the call queue (${QUEUE}) stay paused. Scheduled calls are enabled only by infra/enable-dispatch.sh, after Gate B and an owner-confirmed Gate C; resuming the queue is an explicit operator step."

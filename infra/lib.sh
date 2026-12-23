@@ -41,10 +41,12 @@ twilio_number() {
 DISPATCH_JOB=kopichat-dispatch
 
 # Prints the job state (ENABLED, PAUSED, ...), or nothing when there is no such job. Fails when that cannot be told:
-# a read that fails for another reason must not be taken for "no job".
+# a read that fails for another reason, or a job that reports no state, must not be taken for "no job".
 dispatch_state() {
-  local project=$1 region=$2 listed
-  if gcloud scheduler jobs describe "$DISPATCH_JOB" --project "$project" --location "$region" --format 'value(state)' 2>/dev/null; then
+  local project=$1 region=$2 out listed
+  if out="$(gcloud scheduler jobs describe "$DISPATCH_JOB" --project "$project" --location "$region" --format 'value(state)' 2>/dev/null)"; then
+    [[ -n "$out" ]] || return 1
+    printf '%s' "$out"
     return 0
   fi
   listed="$(gcloud scheduler jobs list --project "$project" --location "$region" --format 'value(name)')" || return 1
@@ -60,6 +62,25 @@ pause_dispatch() {
   gcloud scheduler jobs pause "$DISPATCH_JOB" --project "$project" --location "$region" >/dev/null || return 1
   state="$(dispatch_state "$project" "$region")" || return 1
   [[ "$state" == PAUSED ]] || { echo "Cloud Scheduler job ${DISPATCH_JOB} did not read back PAUSED; not continuing." >&2; return 1; }
+}
+
+# The call queue carries every outbound call: the scheduled check-ins, the staff "Call now" (services/api/src/app.ts
+# enqueues buildManualDialTask on it) and the retries (services/telephony/src/calls.ts). Pausing it, with the dispatch job,
+# is what keeps call placement gated while a gateway or telephony revision is unverified. The emergency queue is a
+# different queue and is never paused here.
+CALL_QUEUE_NAME=outbound-calls
+
+queue_state() {
+  gcloud tasks queues describe "$CALL_QUEUE_NAME" --project "$1" --location "$2" --format 'value(state)'
+}
+
+# Pauses the call queue and fails unless it reads back PAUSED. It is left paused on exit: resuming it releases whatever
+# is queued, so it is an explicit operator step (see infra/enable-dispatch.sh).
+pause_call_queue() {
+  local project=$1 region=$2 state
+  gcloud tasks queues pause "$CALL_QUEUE_NAME" --project "$project" --location "$region" >/dev/null || return 1
+  state="$(queue_state "$project" "$region")" || return 1
+  [[ "$state" == PAUSED ]] || { echo "Cloud Tasks queue ${CALL_QUEUE_NAME} did not read back PAUSED; not continuing." >&2; return 1; }
 }
 
 # Gate B, gateway side (plan 3.7): reads the deployed gateway back and checks B1 to B3 for what can be read from it.

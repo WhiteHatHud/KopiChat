@@ -39,7 +39,11 @@ case "$args" in
   *" secrets versions describe "*) [[ -n "\${STUB_FAIL_SECRET:-}" ]] && exit 1; exit 0 ;;
   *" scheduler jobs describe "*|*" scheduler jobs list "*) [[ -n "\${STUB_SCHEDULER_UNREADABLE:-}" ]] && exit 1 ;;&
   *" scheduler jobs list "*) [[ -z "\${STUB_NO_JOB:-}" ]] && printf 'projects/p/locations/l/jobs/kopichat-dispatch\\n'; exit 0 ;;
-  *" scheduler jobs describe "*"value(state)"*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; printf '%s' "\${STUB_JOB_STATE:-PAUSED}"; exit 0 ;;
+  *" scheduler jobs describe "*"value(state)"*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; [[ -n "\${STUB_JOB_STATE_EMPTY:-}" ]] && exit 0; printf '%s' "\${STUB_JOB_STATE:-PAUSED}"; exit 0 ;;
+  *" tasks queues pause "*) [[ -n "\${STUB_QUEUE_STUCK:-}" ]] || : > "$STUB_LOG.paused.$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"; exit 0 ;;
+  *" tasks queues describe "*"value(state)"*)
+    q="$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"
+    if [[ -e "$STUB_LOG.paused.$q" ]]; then printf 'PAUSED'; else printf '%s' "\${STUB_QUEUE_STATE:-RUNNING}"; fi; exit 0 ;;
   *" scheduler jobs describe "*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; exit 0 ;;
   *" run services describe "*"--format=json"*)
     if [[ -n "\${STUB_JSON_DIR:-}" ]]; then
