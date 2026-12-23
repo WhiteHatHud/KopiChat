@@ -85,6 +85,15 @@ describe('Gate B read-back (B1 to B4)', () => {
       expect(status(run({ expected: { ...expected, nextVersion: '4' } }), 'B1')).toBe('fail');
     });
 
+    it('fails when the telephony template is not the revision that serves, so its pin and URL prove nothing', () => {
+      const t = goodTelephony();
+      t.status.latestReadyRevisionName = 'tel-00004';
+      const r = run({ telephony: t });
+      expect(status(r, 'B1')).toBe('fail');
+      expect(status(r, 'B2')).toBe('fail');
+      expect(status(r, 'B3')).toBe('fail');
+    });
+
     it('fails when telephony verifies webhooks with another token version than the gateway', () => {
       const t = patchSecret(goodTelephony(), 'TWILIO_AUTH_TOKEN', ['twilio-auth-token', '2']);
       expect(status(run({ telephony: t }), 'B1')).toBe('fail');

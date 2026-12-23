@@ -30,7 +30,7 @@ node infra/stream-config.mjs gate-a-telephony
 GATEWAY_REGION="${GATEWAY_REGION:-us-central1}"
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')"
 STREAM_URL="$(node infra/stream-config.mjs url "$PROJECT_NUMBER" "$GATEWAY_REGION")"
-gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_SECRET_VERSION" --secret twilio-auth-token >/dev/null \
+gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_SECRET_VERSION" --secret twilio-auth-token --project "$PROJECT_ID" >/dev/null \
   || { echo "Secret twilio-auth-token has no version ${TWILIO_AUTH_TOKEN_SECRET_VERSION}." >&2; exit 1; }
 
 gcloud config set project "$PROJECT_ID" >/dev/null

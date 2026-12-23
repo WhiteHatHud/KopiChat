@@ -26,6 +26,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FunctionResponseScheduling, GoogleGenAI, Modality } from '@google/genai';
 import { dialPhase3 } from './lib/dial.mjs';
+import { DestinationGuardError } from './lib/destinationGuard.mjs';
 import { phase3DialArgs } from './lib/dialArgs.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -698,12 +699,13 @@ app.post('/api/dial', async (req, reply) => {
 
     // Place outbound call via Twilio `Url` (Twilio Trial-compatible).
     // The dial goes through the destination guard (TEST_DESTINATION_ALLOWLIST). A refusal throws before any
-    // request and, like a Twilio failure, must not leave the pending stream registered.
+    // request, so nothing was dialled and the pending stream is dropped. Any other failure (for example the
+    // 15 s timeout, after Twilio may already have accepted the call) keeps the stream registered as before.
     let twilioRes;
     try {
       twilioRes = await dialPhase3(phase3DialArgs({ fetch, cfg, twimlUrl }));
     } catch (dialErr) {
-      pendingStreamsByCallId.delete(callId);
+      if (dialErr instanceof DestinationGuardError) pendingStreamsByCallId.delete(callId);
       throw dialErr;
     }
     const json = twilioRes.json;

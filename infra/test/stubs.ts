@@ -15,6 +15,7 @@ printf '%s\\t' "$@" >> "$STUB_LOG"; printf '\\n' >> "$STUB_LOG"
 args=" $* "
 case "$args" in
   *" projects describe "*) [[ -n "\${STUB_FAIL_PROJECT:-}" ]] && exit 1; printf '%s' "\${STUB_PROJECT_NUMBER:-123456789012}"; exit 0 ;;
+  *" secrets versions describe "*) [[ -n "\${STUB_FAIL_SECRET:-}" ]] && exit 1; exit 0 ;;
   *" run services describe "*"--format=json"*)
     if [[ -n "\${STUB_JSON_DIR:-}" ]]; then
       svc="$(printf '%s\\n' "$@" | sed -n '/^kopichat-/p' | head -1)"; cat "$STUB_JSON_DIR/$svc.json"; exit 0

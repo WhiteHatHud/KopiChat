@@ -65,6 +65,29 @@ describe('deploy-voice-gateway.sh: Gate A runs before any change', () => {
   });
 });
 
+describe('Gate A reads name the project explicitly (before `config set project` the active project is the owner\'s)', () => {
+  const EXTRA: Record<string, Record<string, string>> = { [GATEWAY]: { ...BASE, TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION: '4' }, [TELEPHONY]: { PROJECT_ID: BASE.PROJECT_ID, TWILIO_VOICE_FROM: BASE.TWILIO_VOICE_FROM, TWILIO_AUTH_TOKEN_SECRET_VERSION: '3' } };
+  it.each([GATEWAY, TELEPHONY])('%s: every gcloud call before config set project carries --project or the project id', (script) => {
+    const sb = makeSandbox();
+    expect(sb.run(script, EXTRA[script]!).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const cut = calls.findIndex((c) => c.argv[0] === 'config' && c.argv[1] === 'set' && c.argv[2] === 'project');
+    expect(cut).toBeGreaterThan(0);
+    for (const c of calls.slice(0, cut)) {
+      const named = flagValue(c.argv, '--project') === 'demo-project' || (c.argv[0] === 'projects' && c.argv[2] === 'demo-project');
+      expect(named, c.argv.slice(0, 3).join(' ')).toBe(true);
+    }
+  });
+
+  it.each([GATEWAY, TELEPHONY])('%s: a pinned version that does not exist stops it before any change', (script) => {
+    const sb = makeSandbox();
+    const r = sb.run(script, { ...EXTRA[script]!, STUB_FAIL_SECRET: '1' });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/has no version/);
+    expect(sb.gcloudCalls().filter(isMutating)).toEqual([]);
+  });
+});
+
 describe('deploy-voice-gateway.sh: a valid configuration', () => {
   const secretsOf = (v: string | undefined) => (v ? envObject(v) : {});
   function deployed(over: Record<string, string | undefined> = {}) {

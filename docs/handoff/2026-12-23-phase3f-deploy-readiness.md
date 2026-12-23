@@ -14,7 +14,8 @@
 | `0eb37f3` | Infra: shared definitions, Gate A in both deploy scripts, pinned token, queue knobs, Gate B helper, A4 helper |
 | `bab8405` | `test-phases`: all four dials through the destination guard |
 | `f1af5b8` | Gateway: stream route request log is exactly `{method, route}` |
-| (docs commit) | README, ADR 0009, plan section 14, `.env.example`, this handoff |
+| `8fead88` | README, ADR 0009, plan section 14, `.env.example`, this handoff |
+| (review-fix commit) | Advisor review fixes: `--project` on the secret reads, phase 3 pending-stream behaviour, Gate B telephony serving check, A4 usage, evidence and notes below |
 
 ## What changed
 
@@ -36,7 +37,8 @@
 | --- | --- | --- |
 | Deploy scripts | Run against the **unmodified** scripts under stubs: `deployScripts.test.ts` **33 failed, 6 passed** of 39 (no mode still reached `services enable`, telephony mounted `:latest`, no `PUBLIC_STREAM_URL`, etc.; the 6 passes are regressions that must keep passing: default queue limits, region handling, no gateway) | 39 pass |
 | `streamDeploy` module | whole file failed: `Cannot find module '../streamDeploy.mjs'` (module-missing red, the weakest kind) | pass |
-| Gate B, A4 | same module-missing red (written together with the module tests; not separately run red) | pass |
+| Review fixes (`--project`, Gate B telephony serving, secret-version failure) | tests added with the fixes (not run red first); covered by the mutations above | pass |
+| Gate B, A4, Gate B script | **Not run red first.** These tests were written together with the module, then run for the first time against it (green). To show they bite, five mutations were applied and reverted (each fails 1 or 2 tests): an absent `maxRetryDuration` counted as a pass; the telephony token-pin check dropped; the telephony serving check dropped; A4 authenticating with the key SID instead of the account SID; the telephony secret read without `--project` | pass |
 | Gateway startup | 1 failed (`comma` message) of 12 | 12 pass |
 | test-phases wiring | module-missing for `dialArgs.mjs`; then, with the builders present and the scripts unwired, the 3 source-scan tests failed (32 of 35 passed) | 35 pass |
 | Request log | with `logging.ts` as a no-op seam: 2 failed (plain request carried `remoteAddress`; `server.ts` still `logger: true`). The real-loopback test was added afterwards; a mutation (stream route logs `remoteAddress` again) fails it and the plain-request test, then reverted | pass |
@@ -44,14 +46,14 @@
 ## Results
 
 - `npm run typecheck`: clean.
-- `npm run check`: **126 files passed, 4 skipped; 2244 tests passed, 64 skipped** (Phase 3E: 2037 / 64).
+- `npm run check`: **126 files passed, 4 skipped; 2249 tests passed, 64 skipped** (Phase 3E: 2037 / 64).
 - `npm run build`: passes. `npm run build -w @kopichat/web`: passes.
-- `npm run test:emulator` (Java 25 by PATH prefix, no credentials): **130 files, 2308 tests passed, none skipped**.
+- `npm run test:emulator` (Java 25 by PATH prefix, no credentials): **130 files, 2313 tests passed, none skipped**.
 - `node --check` on the three phase scripts (parse only, nothing executed): clean.
 
 ## Deviations and decisions to confirm
 
-1. **`FORCE_LIVE_DROP` is refused** by the gateway script (plan 3.7 A1: "no `FORCE_LIVE_DROP`"). This **blocks the forced-drop procedure** in `docs/VERIFY_LIVE_AND_LEDGER.md`, which sets it through this script. The plan wins; the owner must decide whether a deliberate drill path is wanted (a separate approved variable would be a new design item).
+1. **`FORCE_LIVE_DROP` is refused** by the gateway script (plan 3.7 A1: "no `FORCE_LIVE_DROP`"), and its script block is removed. The old script comment pointed at `docs/VERIFY_LIVE_AND_LEDGER.md`, **which does not exist in this tree** (no file under `docs/` mentions the variable), so no documented procedure is known to break; the hook itself is still in the gateway (`config.ts`, `session.ts`) and the only way to deploy it now is not through this script. The owner should decide whether a deliberate, separately approved drill path is wanted.
 2. **Telephony has no explicit-mode requirement.** Plan section 12 says "both deploy scripts cannot run without an explicit mode", but the brief asked it only of the gateway script and telephony reads no mode. Telephony requires the pinned token and validates the queue knobs.
 3. **Gate A is not a hard match between the gateway and telephony token versions.** Both read `TWILIO_AUTH_TOKEN_SECRET_VERSION`, but a hard cross-check would deadlock a rotation, so agreement is compared in **Gate B** (`telephony_token_pin`).
 4. **A caller-exported `PUBLIC_STREAM_URL` or `VOICE_STREAM_URL` is not an input.** If present and different from the shared definition, A3 refuses; if equal it is ignored.
@@ -71,8 +73,17 @@
 ## Deploy sequence hazards (read before any approval)
 
 - `infra/deploy-voice-gateway.sh` points telephony's `VOICE_STREAM_URL` at the gateway right after the health check. **Gate B cannot run in between**, so Cloud Scheduler must already be paused (provider plan G7) before the first run, and the isolated project must be used first.
-- `infra/deploy-code.sh voice-gateway` rolls a new image onto an existing service and keeps its environment, so it does not pass through Gate A; it is safe only while the service already carries the full signature configuration. It was not changed (outside this task's files). `deploy-notifier.sh` and `deploy-analyzer.sh` use `--update-env-vars` on the gateway, which preserves the rest.
+- `infra/deploy-code.sh voice-gateway` rolls a new image onto an existing service and keeps its environment, so it does not pass through Gate A; it is safe only while the service already carries the full signature configuration. It was not changed (outside this task's files). `deploy-notifier.sh` (`:102-103`) and `deploy-analyzer.sh` (`:92-93`) update the gateway with `--update-env-vars` (read, not assumed), which preserves the rest. Their own full deploys use `--set-env-vars` only on their own services.
+- `deploy-telephony.sh` also creates the every-minute Cloud Scheduler job (`kopichat-dispatch`), so on a fresh project the Scheduler pause has to happen **between** the telephony and gateway scripts (or the job must not be reached with a signing gateway absent). Plan provider G7 applies.
+- **B3 only sees URLs in the describe output.** Custom domain mappings may not appear there, so the owner must check domain mappings separately.
 - A gateway revision built from this branch refuses to start on Cloud Run without the configuration these scripts now supply; deploying it by any other path still hits that hazard.
+
+## Other notes
+
+- Phase 3 `POST /api/dial`: the pending stream is dropped only on a guard refusal (nothing was dialled). Any other dial failure, for example the 15 s timeout, keeps it registered, as before the change.
+- The secret-version reads pass `--project "$PROJECT_ID"` explicitly, because they run before `gcloud config set project` and would otherwise check the owner's active project. A test asserts every call before `config set project` names the project.
+- A4 usage that ties the check to the pinned version is in the header of `infra/check-twilio-account.mjs` (a `gcloud secrets versions access` pipeline into `--stdin`, nothing on disk or argv). **Not run.**
+- Plan section 8.3's note that the provider plan's section 0 item 1 is closed was **not** made (outside the brief's file list).
 
 ## What still needs owner approval
 

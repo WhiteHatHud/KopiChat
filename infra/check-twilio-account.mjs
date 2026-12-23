@@ -7,6 +7,14 @@
 //   node infra/check-twilio-account.mjs --file ~/kopichat-a4.env     (mode 600)
 //   node infra/check-twilio-account.mjs --stdin < ~/kopichat-a4.env
 //   add --keys-via=iam to check key membership in the account's key list instead
+//
+// A pass says nothing about the pinned secret version unless the token IS that version. Build the input
+// from Secret Manager at the versions being deployed, straight into the pipe (nothing on disk or argv):
+//   { printf 'TWILIO_ACCOUNT_SID=';  gcloud secrets versions access <K> --secret twilio-account-sid  --project <P>
+//     printf '\nTWILIO_AUTH_TOKEN='; gcloud secrets versions access <N> --secret twilio-auth-token   --project <P>
+//     printf '\nTWILIO_API_KEY_SID='; gcloud secrets versions access <K> --secret twilio-api-key-sid  --project <P>
+//     printf '\n'; } | node infra/check-twilio-account.mjs --stdin
+// where <N> is TWILIO_AUTH_TOKEN_SECRET_VERSION and <K> the version those other two secrets mount.
 import { readFileSync } from 'node:fs';
 import { formatAccountReport, parseCredentials, readCredentialFile, runAccountCheck } from './twilioAccountCheck.mjs';
 

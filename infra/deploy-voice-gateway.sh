@@ -42,11 +42,11 @@ STREAM_URL="$(node infra/stream-config.mjs url "$PROJECT_NUMBER" "$REGION")"
 GATEWAY_URL="https://${STREAM_URL#wss://}"
 GATEWAY_URL="${GATEWAY_URL%/twilio/stream}"
 TOKEN_SECRET=twilio-auth-token
-gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_SECRET_VERSION" --secret "$TOKEN_SECRET" >/dev/null \
+gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_SECRET_VERSION" --secret "$TOKEN_SECRET" --project "$PROJECT_ID" >/dev/null \
   || { echo "Secret ${TOKEN_SECRET} has no version ${TWILIO_AUTH_TOKEN_SECRET_VERSION}." >&2; exit 1; }
 TOKEN_SECRETS="TWILIO_AUTH_TOKEN=${TOKEN_SECRET}:${TWILIO_AUTH_TOKEN_SECRET_VERSION}"
 if [[ -n "${TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION:-}" ]]; then
-  gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION" --secret "$TOKEN_SECRET" >/dev/null \
+  gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION" --secret "$TOKEN_SECRET" --project "$PROJECT_ID" >/dev/null \
     || { echo "Secret ${TOKEN_SECRET} has no version ${TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION}." >&2; exit 1; }
   TOKEN_SECRETS+=",TWILIO_AUTH_TOKEN_NEXT=${TOKEN_SECRET}:${TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION}"
 fi
@@ -106,7 +106,7 @@ ANALYZE_ENV=""
 if gcloud run services describe kopichat-analyzer --region "$TASKS_REGION" >/dev/null 2>&1; then
   ANALYZE_ENV=",ANALYZER_BASE_URL=https://kopichat-analyzer-${PROJECT_NUMBER}.${TASKS_REGION}.run.app,ANALYSIS_QUEUE=call-analysis"
 fi
-# FORCE_LIVE_DROP (docs/VERIFY_LIVE_AND_LEDGER.md) is refused by Gate A: a deploy that serves signed
+# FORCE_LIVE_DROP (the gateway's forced Live-socket drop test hook) is refused by Gate A: a deploy that serves signed
 # streams carries no test hook (plan 3.7 A1). --set-env-vars replaces the whole environment, so
 # nothing set by hand survives this script either.
 # Both services read the breaker and have to agree on its cooldown: telephony honours it before

@@ -205,10 +205,12 @@ export function evaluateGateB({ gateway, telephony, callQueue, expected }) {
   const checks = [];
   const add = (id, status, reasons = []) => checks.push({ id, status, reasons });
   const serving = servingProblems(gateway);
+  const telephonyServing = servingProblems(telephony);
 
   // B1: the deployed values are the approved ones, on the revision that serves.
   const b1 = [];
   if (serving.length) b1.push('template_not_serving');
+  if (telephonyServing.length) b1.push('telephony_template_not_serving');
   if (envValue(gateway, 'STREAM_SIGNATURE_MODE') !== 'enforce') b1.push('mode');
   if (envValue(gateway, 'STREAM_SIGNATURE_FORMS') !== expected.forms) b1.push('forms');
   if (containerEnv(gateway).some((e) => e.name === 'FORCE_LIVE_DROP')) b1.push('forced_drop');
@@ -222,6 +224,7 @@ export function evaluateGateB({ gateway, telephony, callQueue, expected }) {
 
   // B2: the URL agreement as deployed.
   const b2 = [];
+  if (telephonyServing.length) b2.push('telephony_template_not_serving');
   const publicUrl = envValue(gateway, 'PUBLIC_STREAM_URL');
   const voiceUrl = envValue(telephony, 'VOICE_STREAM_URL');
   if (checkStreamUrl(publicUrl).length) b2.push('gateway_url_shape');
@@ -232,7 +235,7 @@ export function evaluateGateB({ gateway, telephony, callQueue, expected }) {
   add('B2', b2.length ? 'fail' : 'pass', b2);
 
   // B3: traffic, tags and every public URL accounted for.
-  const b3 = [...serving];
+  const b3 = [...serving, ...telephonyServing.map((r) => `telephony_${r}`)];
   for (const svc of [gateway, telephony]) {
     if (serviceUrls(svc).some((u) => !hostOf(u).endsWith('.run.app'))) b3.push('url_not_accounted_for');
   }
