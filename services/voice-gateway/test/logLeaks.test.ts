@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { Writable } from 'node:stream';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { createGatewayServer } from '../src/app.js';
+import { gatewayLogger } from '../src/logging.js';
 import { readStreamSignatureConfig } from '../src/streamSignature.js';
 import { mediaMessage, setup, startMessage } from './fixtures.js';
 
@@ -211,5 +213,76 @@ describe('transport-level errors and post-admission failures', () => {
     expect(logs.text()).not.toContain(SECRET);
     const line = logs.lines.map((l) => JSON.parse(l) as Record<string, any>).find((l) => l.msg === 'stream message failed');
     expect(line?.reqId).toBeTruthy();
+  });
+});
+
+// Phase 3F, plan 4.1 and Q10: the request log of the stream route is the method and the route name, and
+// nothing else. The gateway is built the way server.ts builds it: `logger: gatewayLogger(...)`.
+describe('stream route request log (method and route name only)', () => {
+  const HOSTILE = { host: `${SECRET}.attacker.example`, 'x-twilio-signature': SECRET, cookie: SECRET, 'x-forwarded-for': '203.0.113.9' };
+
+  async function built(logs: ReturnType<typeof capture>, enforce = false) {
+    const ctx = await setup();
+    app = createGatewayServer({
+      ...ctx.deps,
+      logger: gatewayLogger(logs.stream),
+      ...(enforce
+        ? { streamSignature: { config: readStreamSignatureConfig({ STREAM_SIGNATURE_MODE: 'enforce', TWILIO_AUTH_TOKEN: 't', PUBLIC_STREAM_URL: URL_, STREAM_SIGNATURE_FORMS: 'wss' }) } }
+        : {}),
+    });
+    await app.ready();
+  }
+  const reqLogs = (logs: ReturnType<typeof capture>) =>
+    logs.lines.map((l) => JSON.parse(l) as { req?: Record<string, unknown> }).filter((o) => o.req !== undefined);
+
+  it.each([false, true])('an upgrade to the stream route logs exactly {method, route} (signature enforce: %s)', async (enforce) => {
+    const logs = capture();
+    await built(logs, enforce);
+    await app!.injectWS('/twilio/stream', { headers: HOSTILE }).then((ws) => ws.terminate(), () => undefined);
+    const reqs = reqLogs(logs);
+    expect(reqs.length).toBeGreaterThan(0);
+    for (const o of reqs) expect(o.req).toEqual({ method: 'GET', route: '/twilio/stream' });
+    expect(logs.text()).not.toMatch(new RegExp(`${SECRET}|attacker\\.example|203\\.0\\.113\\.9`));
+  });
+
+  it('a plain request to the stream route, with a query and hostile headers, logs exactly {method, route}', async () => {
+    const logs = capture();
+    await built(logs);
+    await app!.inject({ method: 'GET', url: `/twilio/stream?x=${SECRET}`, headers: HOSTILE });
+    for (const o of reqLogs(logs)) expect(o.req).toEqual({ method: 'GET', route: '/twilio/stream' });
+    expect(logs.text()).not.toMatch(new RegExp(`${SECRET}|attacker\\.example|203\\.0\\.113\\.9`));
+  });
+
+  it('a real loopback upgrade refused by the signature check logs exactly {method, route}', async () => {
+    const logs = capture();
+    await built(logs, true);
+    await app!.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app!.server.address() as { port: number };
+    await new Promise<void>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/twilio/stream?x=${SECRET}`, { headers: { 'x-twilio-signature': SECRET } });
+      setTimeout(resolve, 500);
+      ws.on('error', () => resolve());
+      ws.on('close', () => resolve());
+      ws.on('unexpected-response', () => resolve());
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const reqs = reqLogs(logs);
+    expect(reqs.length).toBeGreaterThan(0);
+    for (const o of reqs) expect(o.req).toEqual({ method: 'GET', route: '/twilio/stream' });
+    expect(logs.text()).not.toContain(SECRET);
+  });
+
+  it('an unmatched route is named as unmatched, never by its path', async () => {
+    const logs = capture();
+    await built(logs);
+    await app!.inject({ method: 'GET', url: `/anything/${SECRET}`, headers: HOSTILE });
+    for (const o of reqLogs(logs)) expect(o.req).toMatchObject({ method: 'GET', route: '<unmatched>' });
+    expect(logs.text()).not.toContain(SECRET);
+  });
+
+  it('server.ts builds its logger through gatewayLogger, so this test covers the construction path it uses', () => {
+    const source = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+    expect(source).toMatch(/logger: gatewayLogger\(\)/);
+    expect(source).not.toMatch(/logger: true/);
   });
 });

@@ -55,6 +55,8 @@ function parseUrl(raw: string): string {
 }
 
 function parseForms(raw: string): StreamFormLabel[] {
+  // gcloud treats a comma as an item separator, so a comma here is a deploy mistake, not a typo in a label.
+  if (raw.includes(',')) throw new Error('STREAM_SIGNATURE_FORMS must separate labels with +, not a comma');
   const parts = raw.split('+').map((s) => s.trim());
   if (parts.some((p) => !p)) throw new Error('STREAM_SIGNATURE_FORMS must be non-empty labels separated by +');
   for (const p of parts) {

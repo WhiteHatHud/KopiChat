@@ -25,6 +25,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FunctionResponseScheduling, GoogleGenAI, Modality } from '@google/genai';
+import { dialPhase3 } from './lib/dial.mjs';
+import { DestinationGuardError } from './lib/destinationGuard.mjs';
+import { phase3DialArgs } from './lib/dialArgs.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
@@ -115,6 +118,8 @@ function loadConfig() {
     authToken: clean('TWILIO_AUTH_TOKEN') || undefined,
     from: clean('TWILIO_VOICE_FROM'),
     to: clean('TEST_CALL_TO'),
+    // Raw text; the destination guard parses it at the dial and refuses when it is missing or malformed.
+    allowlist: clean('TEST_DESTINATION_ALLOWLIST') || undefined,
     preferredName: env.TEST_PREFERRED_NAME?.trim() || 'Friend',
     publicBaseUrl: env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '') || undefined,
     apiBaseUrl: (env.TWILIO_API_BASE_URL?.trim() || 'https://api.twilio.com').replace(/\/+$/, ''),
@@ -693,17 +698,17 @@ app.post('/api/dial', async (req, reply) => {
     pendingStreamsByCallId.set(callId, { residentId, callId, streamUrl, streamToken, afterStreamUrl });
 
     // Place outbound call via Twilio `Url` (Twilio Trial-compatible).
-    const form = new URLSearchParams({ To: cfg.to, From: cfg.from, Url: twimlUrl });
-    const twilioRes = await fetch(`${cfg.apiBaseUrl}/2010-04-01/Accounts/${cfg.accountSid}/Calls.json`, {
-      method: 'POST',
-      headers: {
-        authorization: `Basic ${Buffer.from(`${cfg.apiKeySid}:${cfg.apiKeySecret}`).toString('base64')}`,
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-      body: form,
-      signal: AbortSignal.timeout(15_000),
-    });
-    const json = await twilioRes.json().catch(() => ({}));
+    // The dial goes through the destination guard (TEST_DESTINATION_ALLOWLIST). A refusal throws before any
+    // request, so nothing was dialled and the pending stream is dropped. Any other failure (for example the
+    // 15 s timeout, after Twilio may already have accepted the call) keeps the stream registered as before.
+    let twilioRes;
+    try {
+      twilioRes = await dialPhase3(phase3DialArgs({ fetch, cfg, twimlUrl }));
+    } catch (dialErr) {
+      if (dialErr instanceof DestinationGuardError) pendingStreamsByCallId.delete(callId);
+      throw dialErr;
+    }
+    const json = twilioRes.json;
     if (!twilioRes.ok || !json.sid) {
       pendingStreamsByCallId.delete(callId);
       throw new Error(`Twilio ${twilioRes.status}: ${json.message ?? 'unknown error'}`);

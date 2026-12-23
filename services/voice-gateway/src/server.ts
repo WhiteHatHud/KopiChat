@@ -7,6 +7,7 @@ import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createGatewayServer } from './app.js';
 import { readGatewayConfig } from './config.js';
+import { gatewayLogger } from './logging.js';
 import { ActiveEmergencyTracker, AcuteEmergencyHandler } from './emergency.js';
 import { VertexLiveClient } from './live.js';
 import { SilenceEscalationHandler } from './noResponse.js';
@@ -80,7 +81,8 @@ const app = createGatewayServer({
     silence: config.silence,
     ...(config.forcedLiveDrop ? { forcedLiveDrop: config.forcedLiveDrop } : {}),
   },
-  logger: true,
+  // Request logs for the stream route carry the method and the route name only (see logging.ts, app.ts).
+  logger: gatewayLogger(),
 });
 
 await app.listen({ port: config.port, host: '0.0.0.0' });

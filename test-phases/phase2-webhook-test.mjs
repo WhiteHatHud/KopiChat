@@ -24,6 +24,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dialPhase2 } from './lib/dial.mjs';
+import { phase2DialArgs } from './lib/dialArgs.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
@@ -112,6 +114,8 @@ function loadConfig() {
     sayVoice: env.SAY_VOICE?.trim() || 'Google.en-SG-Standard-A',
     publicBaseUrl: env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '') || undefined,
     apiBaseUrl: (env.TWILIO_API_BASE_URL?.trim() || 'https://api.twilio.com').replace(/\/+$/, ''),
+    // Raw text; the destination guard parses it at the dial and refuses when it is missing or malformed.
+    allowlist: env.TEST_DESTINATION_ALLOWLIST?.trim() || undefined,
   };
 }
 
@@ -179,28 +183,9 @@ async function placePhase2Call(publicUrl, { includeStatusCallback = true, voiceM
   const twimlUrl = `${origin}/twiml?residentId=phase2-local-test&callId=${encodeURIComponent(callId)}&voiceMode=${encodeURIComponent(voiceMode)}`;
   const statusUrl = `${origin}/twilio/status?residentId=phase2-local-test&callId=${encodeURIComponent(callId)}`;
 
-  const body = new URLSearchParams({
-    To: cfg.to,
-    From: cfg.from,
-    Url: twimlUrl,
-  });
-  if (includeStatusCallback) {
-    body.set('StatusCallback', statusUrl);
-    body.set('StatusCallbackMethod', 'POST');
-    for (const ev of ['initiated', 'ringing', 'answered', 'completed']) {
-      body.append('StatusCallbackEvent', ev);
-    }
-  }
-
-  const url = `${cfg.apiBaseUrl}/2010-04-01/Accounts/${cfg.accountSid}/Calls.json`;
-  const auth = Buffer.from(`${cfg.apiKeySid}:${cfg.apiKeySecret}`).toString('base64');
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { authorization: `Basic ${auth}`, 'content-type': 'application/x-www-form-urlencoded' },
-    body,
-    signal: AbortSignal.timeout(15_000),
-  });
-  const json = await res.json().catch(() => ({}));
+  // The dial goes through the destination guard (TEST_DESTINATION_ALLOWLIST); a refusal throws before any request.
+  const res = await dialPhase2(phase2DialArgs({ fetch, cfg, twimlUrl, statusUrl: includeStatusCallback ? statusUrl : undefined }));
+  const json = res.json;
   if (!res.ok || !json.sid) {
     const err = new Error(`Twilio ${res.status}: ${json.message ?? 'unknown error'}`);
     err.status = res.status;

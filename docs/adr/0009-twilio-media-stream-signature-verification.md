@@ -44,6 +44,14 @@ Proposed, subject to owner approval:
 - **IP allowlisting or Cloud Armor.** Twilio documents connections "from any public IP address". A load balancer is its own design.
 - **Let rejections trip the voice breaker, or use an aggregate rejection count to decide rollbacks.** Anyone with the public URL could stop every check-in, and an aggregate cannot tell legitimate failures from probes. Rollback decisions use per-call signals.
 
+## Implementation status
+
+Status stays **Proposed**: the observed URL form is not known, and only one approved real call can settle it. As of Phase 3F (2026-12-23, local only, nothing deployed or run against a real service):
+
+- **Implemented and tested against mocks and stubs:** the gateway check (Phase 3E); the deploy scripts' Gate A (explicit `enforce`, `+` separated forms, pinned token versions, one shared stream URL definition, exact `/twilio/stream` path, no `FORCE_LIVE_DROP`) before any change; the pinned token mount and the secret-level accessor grant; the `CALL_QUEUE_MAX_ATTEMPTS` / `CALL_QUEUE_MAX_RETRY_DURATION` knobs; the read-only Gate B read-back helper; the owner-run A4 account check helper; the `test-phases` destination guard wired into all four dial paths; the stream route request log reduced to method and route name (Q10 approved).
+- **Not built:** the Gate C1 offline helper (observed label against the target configuration).
+- **Not verified:** the scripts on real gcloud and Cloud Run; Cloud Run's behaviour for a revision that fails to start; the A4 account check against Twilio; the Gate B read-back JSON shape against a real `gcloud run services describe` (the annotation `run.googleapis.com/urls` is assumed); whether `0s` is accepted as a queue `max-retry-duration`.
+
 ## Consequences
 
 - A constant signature is a gate on who may open a socket, not a per-call credential. The stream token remains the per-call binding.

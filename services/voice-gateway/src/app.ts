@@ -20,15 +20,14 @@ export interface VoiceGatewayDeps extends Omit<VoiceSessionDeps, 'log' | 'reqId'
 /**
  * Fastify's default request log carries the full URL and the Host header, and an attacker chooses both.
  * Only the fixed routes are named; any other target is logged as a label, never its path or query.
+ * The stream route is the one an unauthenticated client can reach with a signature, a Host and a query of
+ * its choosing, so its request log is the method and the route name and nothing else (plan 4.1, Q10).
  */
 const KNOWN_ROUTES = new Set([STREAM_PATH, '/health', '/healthz']);
 function requestSerializer(req: FastifyRequest) {
   const path = (req.url ?? '').split('?')[0] ?? '';
-  return {
-    method: req.method,
-    route: KNOWN_ROUTES.has(path) ? path : '<unmatched>',
-    remoteAddress: req.ip,
-  };
+  const route = KNOWN_ROUTES.has(path) ? path : '<unmatched>';
+  return route === STREAM_PATH ? { method: req.method, route } : { method: req.method, route, remoteAddress: req.ip };
 }
 
 /**

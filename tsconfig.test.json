@@ -11,5 +11,5 @@
       "@kopichat/cloud": ["./packages/cloud/src/index.ts"]
     }
   },
-  "include": ["packages/*/src", "packages/*/test", "services/*/src", "services/*/test", "services/*/eval"]
+  "include": ["packages/*/src", "packages/*/test", "services/*/src", "services/*/test", "services/*/eval", "infra/test"]
 }
