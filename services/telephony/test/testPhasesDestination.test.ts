@@ -4,8 +4,8 @@ import { DestinationGuardError, guardedDial, parseAllowlist } from '../../../tes
 import { dialPhase1Client, dialPhase1Minimal, dialPhase2, dialPhase3 } from '../../../test-phases/lib/dial.mjs';
 
 // Synthetic placeholders already used in the repo's fixtures. Nothing here is dialled: every provider is a mock.
-const ALLOWED = '+6591234567';
-const OTHER = '+6598765432';
+const ALLOWED = '+6500000001';
+const OTHER = '+6500000002';
 const FROM = '+6561234567';
 
 type Args = Record<string, any>;
