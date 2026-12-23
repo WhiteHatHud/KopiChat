@@ -2,6 +2,12 @@
 # Creates (or updates) everything the outbound call pipeline needs and deploys it.
 # Safe to re-run. Usage: PROJECT_ID=my-project TWILIO_VOICE_FROM=+65... ./infra/deploy-telephony.sh
 # (TWILIO_VOICE_FROM can be omitted on re-deploys; the running service's value is kept)
+#
+# Also required: TWILIO_AUTH_TOKEN_SECRET_VERSION, a pinned Secret Manager version of `twilio-auth-token`
+# (never `latest`; the same version the gateway mounts, plan 7.2). Optional call-queue limits:
+# CALL_QUEUE_MAX_ATTEMPTS (default 10, the current behaviour) and CALL_QUEUE_MAX_RETRY_DURATION
+# (unset: the flag is not passed). The stream URL is not an input: it comes from the same definition
+# deploy-voice-gateway.sh uses (infra/streamDeploy.mjs). Gate A (plan 3.7) runs before anything is changed.
 set -euo pipefail
 
 : "${PROJECT_ID:?Set PROJECT_ID to your Google Cloud project ID}"
@@ -16,8 +22,18 @@ BUILD_SA="kopichat-build@${PROJECT_ID}.iam.gserviceaccount.com"
 SECRETS=(twilio-account-sid twilio-auth-token twilio-api-key-sid twilio-api-key-secret)
 
 cd "$(dirname "$0")/.."
-gcloud config set project "$PROJECT_ID" >/dev/null
 source infra/lib.sh
+
+# Gate A (plan 3.7): the environment checks first, before any gcloud call; then one read-only call for
+# the project number and the shared stream URL definition (A2, A3).
+node infra/stream-config.mjs gate-a-telephony
+GATEWAY_REGION="${GATEWAY_REGION:-us-central1}"
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')"
+STREAM_URL="$(node infra/stream-config.mjs url "$PROJECT_NUMBER" "$GATEWAY_REGION")"
+gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_SECRET_VERSION" --secret twilio-auth-token >/dev/null \
+  || { echo "Secret twilio-auth-token has no version ${TWILIO_AUTH_TOKEN_SECRET_VERSION}." >&2; exit 1; }
+
+gcloud config set project "$PROJECT_ID" >/dev/null
 VOICE_FROM="$(twilio_number TWILIO_VOICE_FROM "$SERVICE" "$REGION")"
 
 echo "==> Enabling APIs"
@@ -63,8 +79,14 @@ gcloud artifacts repositories describe "$REPO" --location "$REGION" >/dev/null 2
 
 echo "==> Cloud Tasks queue"
 # Twilio's default outbound rate is 1 call per second.
+# Both limits are knobs so the isolated verification queue can be set to one attempt and a zero retry
+# duration by this script and read back (plan 4.2, Gate B4). Unset, nothing changes: 10 attempts, and
+# no retry-duration flag, so an existing queue keeps the duration it has.
 QUEUE_FLAGS=(--location "$REGION" --max-dispatches-per-second 1 --max-concurrent-dispatches 10
-  --max-attempts 10 --min-backoff 10s --max-backoff 60s --max-doublings 3)
+  --max-attempts "${CALL_QUEUE_MAX_ATTEMPTS:-10}" --min-backoff 10s --max-backoff 60s --max-doublings 3)
+if [[ -n "${CALL_QUEUE_MAX_RETRY_DURATION:-}" ]]; then
+  QUEUE_FLAGS+=(--max-retry-duration "$CALL_QUEUE_MAX_RETRY_DURATION")
+fi
 if gcloud tasks queues describe "$QUEUE" --location "$REGION" >/dev/null 2>&1; then
   gcloud tasks queues update "$QUEUE" "${QUEUE_FLAGS[@]}" >/dev/null
 else
@@ -77,12 +99,11 @@ gcloud builds submit --config cloudbuild.yaml --service-account "projects/${PROJ
   --substitutions "_SERVICE=telephony,_IMAGE=${IMAGE}" .
 
 echo "==> Deploying Cloud Run"
-PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')"
 URL="https://${SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
 # --set-env-vars replaces every variable, so keep the conversation enabled once the gateway exists.
 STREAM_ENV=""
-if gcloud run services describe kopichat-voice-gateway --region "${GATEWAY_REGION:-us-central1}" >/dev/null 2>&1; then
-  STREAM_ENV=",VOICE_STREAM_URL=wss://kopichat-voice-gateway-${PROJECT_NUMBER}.${GATEWAY_REGION:-us-central1}.run.app/twilio/stream"
+if gcloud run services describe kopichat-voice-gateway --region "$GATEWAY_REGION" >/dev/null 2>&1; then
+  STREAM_ENV=",VOICE_STREAM_URL=${STREAM_URL}"
 fi
 # The gateway reads the same two, and a cooldown set on one service only means one of them is
 # testing the fault against a window the other is not honouring. Set both or neither.
@@ -95,7 +116,7 @@ gcloud run deploy "$SERVICE" --image "$IMAGE" --region "$REGION" --service-accou
   --allow-unauthenticated --min-instances 1 --max-instances 10 --cpu 1 --memory 512Mi \
   --concurrency 80 --timeout 60 --cpu-boost \
   --set-env-vars "PUBLIC_BASE_URL=${URL},TWILIO_VOICE_FROM=${VOICE_FROM},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},TASKS_LOCATION=${REGION},CALL_QUEUE=${QUEUE},TASKS_INVOKER_SA=${INVOKER_SA},TASK_CALLER_EMAILS=${INVOKER_SA}${STREAM_ENV}${BREAKER_ENV}" \
-  --set-secrets "TWILIO_ACCOUNT_SID=twilio-account-sid:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:latest,TWILIO_API_KEY_SID=twilio-api-key-sid:latest,TWILIO_API_KEY_SECRET=twilio-api-key-secret:latest"
+  --set-secrets "TWILIO_ACCOUNT_SID=twilio-account-sid:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:${TWILIO_AUTH_TOKEN_SECRET_VERSION},TWILIO_API_KEY_SID=twilio-api-key-sid:latest,TWILIO_API_KEY_SECRET=twilio-api-key-secret:latest"
 
 echo "==> Cloud Scheduler (every minute)"
 JOB_FLAGS=(--location "$REGION" --schedule "* * * * *" --time-zone Etc/UTC --uri "${URL}/tasks/dispatch"
