@@ -7,11 +7,19 @@
 //   gate-b <gateway.json> <telephony.json> [queue.json]
 //                                      B1 to B4 over saved `describe` output; expected values come from
 //                                      STREAM_SIGNATURE_FORMS, TWILIO_AUTH_TOKEN_SECRET_VERSION,
-//                                      TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION and GATE_B_DRILL=1
-//   gate-b-gateway <gateway.json>      the gateway-side part of B1 to B3, read before telephony is attached
+//                                      TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION, GATE_B_DRILL=1 and, when set,
+//                                      EXPECTED_STREAM_URL (both services must carry exactly that URL)
+//   gate-b-gateway <gateway.json>      the gateway-side part of B1 to B3, read before telephony is attached; needs
+//                                      EXPECTED_STREAM_URL (the derived URL) and requires PUBLIC_STREAM_URL to equal it exactly
+//   serving-revisions <gateway.json> <telephony.json>
+//                                      prints `<gateway revision>:<telephony revision>` (the one revision serving all
+//                                      traffic on each), or refuses when either is not a single 100% serving revision
 //   render <kind> [NAME=value ...]     the complete, validated --set-env-vars / --set-secrets string, on stdout:
 //                                      gateway-env | gateway-secrets | telephony-env | telephony-secrets,
 //                                      and `render telephony-attach <streamUrl>`. Refuses, naming variables only.
+//
+// Output is written and the exit code set with `process.exitCode`; nothing here calls the exit function, which on Node 26
+// can drop output that was just written to a pipe.
 import { readFileSync } from 'node:fs';
 import {
   evaluateGateB,
@@ -24,16 +32,26 @@ import {
   renderTelephonyAttach,
   renderTelephonyEnv,
   renderTelephonySecrets,
+  servingRevisions,
 } from './streamDeploy.mjs';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const env = process.env;
 
-function refuse(errors) {
-  process.stderr.write(`Gate A failed, nothing was changed:\n${errors.map((e) => `  - ${e}`).join('\n')}\n`);
-  process.exit(1);
+/** Thrown to end the run with an exit code once the message is written; caught once, at the bottom. */
+class Stop extends Error {
+  constructor(code) {
+    super('stop');
+    this.code = code;
+  }
 }
 
+function refuse(errors) {
+  process.stderr.write(`Gate A failed, nothing was changed:\n${errors.map((e) => `  - ${e}`).join('\n')}\n`);
+  throw new Stop(1);
+}
+
+function main() {
 switch (cmd) {
   case 'gate-a-static': {
     const { errors } = gateAStatic(env);
@@ -58,13 +76,13 @@ switch (cmd) {
         return JSON.parse(readFileSync(p, 'utf8'));
       } catch {
         process.stderr.write('Gate B not evaluated: a describe document could not be read\n');
-        process.exit(2);
+        throw new Stop(2);
       }
     };
     const [g, t, q] = rest;
     if (!g || !t) {
       process.stderr.write('usage: gate-b <gateway.json> <telephony.json> [queue.json]\n');
-      process.exit(2);
+      throw new Stop(2);
     }
     const result = evaluateGateB({
       gateway: read(g),
@@ -75,24 +93,29 @@ switch (cmd) {
         tokenVersion: env.TWILIO_AUTH_TOKEN_SECRET_VERSION ?? '',
         ...(env.TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION ? { nextVersion: env.TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION } : {}),
         drill: env.GATE_B_DRILL === '1',
+        ...(env.EXPECTED_STREAM_URL ? { streamUrl: env.EXPECTED_STREAM_URL } : {}),
       },
     });
     process.stdout.write(formatGateB(result));
-    process.exit(result.ok ? 0 : 1);
+    if (!result.ok) throw new Stop(1);
     break;
   }
   case 'gate-b-gateway': {
     const [g] = rest;
     if (!g) {
       process.stderr.write('usage: gate-b-gateway <gateway.json>\n');
-      process.exit(2);
+      throw new Stop(2);
+    }
+    if (!env.EXPECTED_STREAM_URL) {
+      process.stderr.write('Gate B (gateway side) not evaluated: EXPECTED_STREAM_URL (the derived stream URL) is required\n');
+      throw new Stop(2);
     }
     let gateway;
     try {
       gateway = JSON.parse(readFileSync(g, 'utf8'));
     } catch {
       process.stderr.write('Gate B (gateway side) not evaluated: the describe document could not be read\n');
-      process.exit(2);
+      throw new Stop(2);
     }
     const result = evaluateGateB({
       gateway,
@@ -101,17 +124,40 @@ switch (cmd) {
         tokenVersion: env.TWILIO_AUTH_TOKEN_SECRET_VERSION ?? '',
         ...(env.TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION ? { nextVersion: env.TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION } : {}),
         gatewayOnly: true,
+        streamUrl: env.EXPECTED_STREAM_URL,
       },
     });
     process.stdout.write(formatGateB(result));
-    process.exit(result.ok ? 0 : 1);
+    if (!result.ok) throw new Stop(1);
+    break;
+  }
+  case 'serving-revisions': {
+    const read = (p) => {
+      try {
+        return JSON.parse(readFileSync(p, 'utf8'));
+      } catch {
+        process.stderr.write('Serving revisions not read: a describe document could not be read\n');
+        throw new Stop(2);
+      }
+    };
+    const [g, t] = rest;
+    if (!g || !t) {
+      process.stderr.write('usage: serving-revisions <gateway.json> <telephony.json>\n');
+      throw new Stop(2);
+    }
+    const { errors, gateway, telephony } = servingRevisions(read(g), read(t));
+    if (errors.length) {
+      process.stderr.write(`No single serving revision (${errors.join(', ')}); nothing was enabled\n`);
+      throw new Stop(1);
+    }
+    process.stdout.write(`${gateway}:${telephony}`);
     break;
   }
   case 'render': {
     const [kind, ...items] = rest;
     const refuseRender = (errors) => {
       process.stderr.write(`Deploy refused, nothing was changed:\n${errors.map((e) => `  - ${e}`).join('\n')}\n`);
-      process.exit(1);
+      throw new Stop(1);
     };
     let result;
     if (kind === 'telephony-attach') {
@@ -139,6 +185,14 @@ switch (cmd) {
     break;
   }
   default:
-    process.stderr.write('usage: stream-config.mjs gate-a-static | gate-a-telephony | url <projectNumber> [region] | gate-b ... | gate-b-gateway <gateway.json> | render <kind> ...\n');
-    process.exit(2);
+    process.stderr.write('usage: stream-config.mjs gate-a-static | gate-a-telephony | url <projectNumber> [region] | gate-b ... | gate-b-gateway <gateway.json> | serving-revisions <gateway.json> <telephony.json> | render <kind> ...\n');
+    throw new Stop(2);
+}
+}
+
+try {
+  main();
+} catch (e) {
+  if (!(e instanceof Stop)) throw e;
+  process.exitCode = e.code;
 }

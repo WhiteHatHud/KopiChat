@@ -432,6 +432,24 @@ function tokenBindingOk(svc, name, expectedKey) {
 }
 
 /**
+ * The revision that serves all traffic on each service, read from saved `describe` documents. A service without a
+ * single 100% serving revision gives no revision at all, so an attestation cannot be bound to it.
+ */
+export function servingRevisions(gateway, telephony) {
+  const errors = [];
+  const one = (name, svc) => {
+    if (servingProblems(svc).length) {
+      errors.push(`${name}_not_serving`);
+      return '';
+    }
+    return svc.status.latestReadyRevisionName;
+  };
+  const g = one('gateway', gateway);
+  const t = one('telephony', telephony);
+  return { errors, gateway: g, telephony: t };
+}
+
+/**
  * `expected.gatewayOnly` evaluates only what can be read from the gateway (the read-back before telephony is
  * attached): the result is partial and says so. Without it, a missing telephony document fails the gate.
  */
@@ -464,6 +482,11 @@ export function evaluateGateB({ gateway, telephony, callQueue, expected }) {
   if (telephonyServing.length) b2.push('telephony_template_not_serving');
   const publicUrl = envValue(gateway, 'PUBLIC_STREAM_URL');
   if (checkStreamUrl(publicUrl).length) b2.push('gateway_url_shape');
+  // The exact URL the deploy derived, not any hostname of the inventory. The gateway-side read, which runs before
+  // telephony is attached, cannot pass without it.
+  if (expected.streamUrl === undefined) {
+    if (gatewayOnly) b2.push('expected_url_missing');
+  } else if (publicUrl !== expected.streamUrl) b2.push('gateway_url_not_expected');
   if (!publicUrl) b2.push('gateway_host_not_a_service_url');
   else if (!gatewayInventory.ok) b2u.push('gateway_url_inventory_unreadable');
   else if (!new Set(gatewayInventory.urls.map(hostOf)).has(hostOf(String(publicUrl).replace(/^wss:/, 'https:')))) b2.push('gateway_host_not_a_service_url');
@@ -471,6 +494,7 @@ export function evaluateGateB({ gateway, telephony, callQueue, expected }) {
     const voiceUrl = envValue(telephony, 'VOICE_STREAM_URL');
     if (checkStreamUrl(voiceUrl).length) b2.push('telephony_url_shape');
     if (publicUrl === undefined || voiceUrl !== publicUrl) b2.push('urls_differ');
+    if (expected.streamUrl !== undefined && voiceUrl !== expected.streamUrl) b2.push('telephony_url_not_expected');
   }
   add('B2', b2, b2u);
 

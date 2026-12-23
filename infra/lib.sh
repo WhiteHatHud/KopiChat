@@ -1,9 +1,12 @@
 # Shared helpers for the deploy scripts. Source after `gcloud config set project`.
 
-# Prints an env var from an already deployed Cloud Run service, or nothing.
+# Prints an env var from an already deployed Cloud Run service, or nothing. An optional fourth argument names the
+# project explicitly, for a caller that has not (and must not yet) set the active gcloud project.
 deployed_env() {
-  local service=$1 region=$2 name=$3
-  gcloud run services describe "$service" --region "$region" --format=json 2>/dev/null |
+  local service=$1 region=$2 name=$3 project=${4:-}
+  local scope=()
+  [[ -z "$project" ]] || scope=(--project "$project")
+  gcloud run services describe "$service" "${scope[@]}" --region "$region" --format=json 2>/dev/null |
     node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{try{const e=JSON.parse(s).spec.template.spec.containers[0].env??[];process.stdout.write(e.find((x)=>x.name===process.argv[1])?.value??"")}catch{}})' "$name"
 }
 
@@ -28,8 +31,8 @@ web_origins() {
 # Twilio numbers are not kept in the repository: take them from the environment, else keep what
 # the service already runs with, else stop.
 twilio_number() {
-  local var=$1 service=$2 region=$3 value
-  value="${!var:-$(deployed_env "$service" "$region" "$var")}"
+  local var=$1 service=$2 region=$3 project=${4:-} value
+  value="${!var:-$(deployed_env "$service" "$region" "$var" "$project")}"
   [[ -n "$value" ]] || { echo "Set $var to your Twilio number (E.164)" >&2; exit 1; }
   printf '%s' "$value"
 }
@@ -85,17 +88,27 @@ pause_call_queue() {
 
 # Gate B, gateway side (plan 3.7): reads the deployed gateway back and checks B1 to B3 for what can be read from it.
 # Read-only. Run before telephony is pointed at the gateway. Expects STREAM_SIGNATURE_FORMS and the token versions
-# in the environment. Prints check ids, statuses and reason codes only.
+# in the environment, and takes the stream URL this deploy derived: the deployed PUBLIC_STREAM_URL must equal it
+# exactly (a hostname of the service's own URL inventory is not enough). Prints check ids, statuses and reason codes only.
 gateway_readback() {
-  local project=$1 region=$2 tmp rc
+  local project=$1 region=$2 expected_url=${3:-} tmp rc
+  [[ -n "$expected_url" ]] || { echo "gateway_readback needs the derived stream URL." >&2; return 1; }
   tmp="$(mktemp -d)" || return 1
   chmod 700 "$tmp"
   if gcloud run services describe kopichat-voice-gateway --project "$project" --region "$region" --format=json >"$tmp/gateway.json"; then
     rc=0
-    node infra/stream-config.mjs gate-b-gateway "$tmp/gateway.json" || rc=$?
+    EXPECTED_STREAM_URL="$expected_url" node infra/stream-config.mjs gate-b-gateway "$tmp/gateway.json" || rc=$?
   else
     rc=1
   fi
   rm -rf "$tmp"
   return "$rc"
+}
+
+# Reads both services (read-only, each in its own region, naming the project) into <dir>/gateway.json and
+# <dir>/telephony.json. The caller owns <dir> (a mode-700 temporary directory) and removes it.
+read_services() {
+  local project=$1 gateway_region=$2 region=$3 dir=$4
+  gcloud run services describe kopichat-voice-gateway --project "$project" --region "$gateway_region" --format=json >"$dir/gateway.json" || return 1
+  gcloud run services describe kopichat-telephony --project "$project" --region "$region" --format=json >"$dir/telephony.json" || return 1
 }

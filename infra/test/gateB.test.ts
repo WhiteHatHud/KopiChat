@@ -168,7 +168,7 @@ describe('Gate B read-back (B1 to B4)', () => {
   });
 
   describe('gateway side only (read before telephony is attached)', () => {
-    const gw = { ...expected, gatewayOnly: true };
+    const gw = { ...expected, gatewayOnly: true, streamUrl: URL_ };
     const only = (gateway: Obj, e = gw) => evaluateGateB({ gateway, expected: e });
     it('passes the approved gateway without any telephony document, and says it is partial', () => {
       const r = only(goodGateway());
@@ -193,6 +193,26 @@ describe('Gate B read-back (B1 to B4)', () => {
       const g = goodGateway();
       g.metadata.annotations['run.googleapis.com/urls'] = 'x';
       expect(only(g).ok).toBe(false);
+    });
+    const OTHER_HOST = 'kopichat-voice-gateway-other.us-central1.run.app';
+    const twoHosts = (publicUrl: string) => {
+      const g = patchEnv(goodGateway(), 'PUBLIC_STREAM_URL', publicUrl);
+      g.metadata.annotations['run.googleapis.com/urls'] = JSON.stringify([`https://${HOST}`, `https://${OTHER_HOST}`]);
+      return g;
+    };
+    it('requires the exact derived URL, not any host of the gateway inventory', () => {
+      const r = only(twoHosts(`wss://${OTHER_HOST}/twilio/stream`));
+      expect(r.ok).toBe(false);
+      expect(status(r, 'B2')).toBe('fail');
+      expect(only(twoHosts(URL_)).ok).toBe(true);
+    });
+    it('does not pass without an expected URL to compare against', () => {
+      const { streamUrl: _omit, ...noUrl } = gw;
+      expect(only(goodGateway(), noUrl as any).ok).toBe(false);
+    });
+    it('the full gate compares both services with the expected URL when one is given', () => {
+      expect(run({ gateway: twoHosts(`wss://${OTHER_HOST}/twilio/stream`), telephony: patchEnv(goodTelephony(), 'VOICE_STREAM_URL', `wss://${OTHER_HOST}/twilio/stream`), expected: { ...expected, streamUrl: URL_ } }).ok).toBe(false);
+      expect(run({ expected: { ...expected, streamUrl: URL_ } }).ok).toBe(true);
     });
     it('does not turn a missing telephony document into a pass of the full gate', () => {
       const r = evaluateGateB({ gateway: goodGateway(), telephony: undefined as any, expected });

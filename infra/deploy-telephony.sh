@@ -12,8 +12,9 @@
 # Cloud Scheduler dispatch is never enabled here. An existing `kopichat-dispatch` job is paused before anything is
 # built or rolled out, updated while paused and confirmed PAUSED; a missing job is NOT created (a created job is
 # enabled and fires within a minute). The `outbound-calls` queue is paused too and left paused (staff "Call now" and
-# retries use it); the emergency queue is not touched. infra/enable-dispatch.sh, a separate step that needs Gate B and an
-# owner-confirmed Gate C, creates or resumes it.
+# retries use it) and stays paused through the Gate C confirmation call, which infra/run-gate-c-call.sh runs by task name
+# without resuming the queue; the emergency queue is not touched. infra/enable-dispatch.sh, a separate step that needs
+# Gate B and an owner-confirmed Gate C bound to the serving revisions, creates or resumes the scheduler job.
 #
 # When the voice gateway already exists, this script re-points VOICE_STREAM_URL at it. It does so only after a
 # gateway-side Gate B read-back passes, which needs STREAM_SIGNATURE_FORMS (the approved forms, `+` separated) and
@@ -51,14 +52,15 @@ if gcloud run services describe kopichat-voice-gateway --project "$PROJECT_ID" -
     echo "The voice gateway exists: set STREAM_SIGNATURE_FORMS (the approved forms) so it can be read back before telephony is pointed at it." >&2
     exit 1
   }
-  gateway_readback "$PROJECT_ID" "$GATEWAY_REGION" || {
+  gateway_readback "$PROJECT_ID" "$GATEWAY_REGION" "$STREAM_URL" || {
     echo "Gate B (gateway side) did not pass: the existing gateway is not the approved signing configuration. Nothing was changed." >&2
     exit 1
   }
 fi
 
-gcloud config set project "$PROJECT_ID" >/dev/null
-VOICE_FROM="$(twilio_number TWILIO_VOICE_FROM "$SERVICE" "$REGION")"
+# Nothing above or below this point until the rendered strings are validated changes the local gcloud configuration:
+# every read names the project, so a caller ID that fails validation leaves the owner's active project alone.
+VOICE_FROM="$(twilio_number TWILIO_VOICE_FROM "$SERVICE" "$REGION" "$PROJECT_ID")"
 URL="https://${SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
 
 # The complete --set-env-vars / --set-secrets strings are built and validated in Node (no delimiter collision, no
@@ -78,6 +80,8 @@ DERIVED=(
 [[ -z "$GATEWAY_EXISTS" ]] || DERIVED+=("VOICE_STREAM_URL=${STREAM_URL}")
 TELEPHONY_ENV="$(node infra/stream-config.mjs render telephony-env "${DERIVED[@]}")"
 TELEPHONY_SECRETS="$(node infra/stream-config.mjs render telephony-secrets)"
+
+gcloud config set project "$PROJECT_ID" >/dev/null
 
 echo "==> Enabling APIs"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
@@ -141,7 +145,8 @@ else
   gcloud tasks queues create "$QUEUE" "${QUEUE_FLAGS[@]}"
 fi
 # Paused, confirmed, and left paused: staff "Call now" and retries use this queue as well as the scheduled dispatch.
-# Resuming it releases what is queued, so it is an explicit operator step (see infra/enable-dispatch.sh).
+# Resuming it releases what is queued, so it is an explicit, reviewed operator step after Gate C (infra/enable-dispatch.sh);
+# the Gate C call itself does not resume it (infra/run-gate-c-call.sh).
 pause_call_queue "$PROJECT_ID" "$REGION" || exit 1
 
 echo "==> Building image"
@@ -176,5 +181,15 @@ curl -fsS "${URL}/health" || {
   exit 1
 }
 echo
+
+# With a gateway attached, both services are read back once more with the exact URL derived above: the gateway's
+# PUBLIC_STREAM_URL and telephony's VOICE_STREAM_URL must each equal it (not merely each other).
+if [[ -n "$GATEWAY_EXISTS" ]]; then
+  echo "==> Gate B, gateway and telephony (exact stream URL)"
+  EXPECTED_STREAM_URL="$STREAM_URL" GATEWAY_REGION="$GATEWAY_REGION" REGION="$REGION" infra/gate-b-readback.sh || {
+    echo "Gate B did not pass after this deploy (the stream URL read back is not the derived one, or another check failed). Dispatch and the call queue remain paused: do not enable them." >&2
+    exit 1
+  }
+fi
 echo "Deployed: ${URL}"
-echo "Dispatch and the call queue (${QUEUE}) stay paused. Scheduled calls are enabled only by infra/enable-dispatch.sh, after Gate B and an owner-confirmed Gate C; resuming the queue is an explicit operator step."
+echo "Dispatch and the call queue (${QUEUE}) stay paused. The Gate C confirmation call runs on the PAUSED queue (infra/run-gate-c-call.sh); scheduled calls are enabled only by infra/enable-dispatch.sh, after Gate B, an owner-confirmed Gate C and a deliberate, reviewed resume of the queue."

@@ -18,11 +18,20 @@
 import { readFileSync } from 'node:fs';
 import { formatAccountReport, parseCredentials, readCredentialFile, runAccountCheck } from './twilioAccountCheck.mjs';
 
+// No explicit exit call: on Node 26 it can drop output just written to a pipe. `fail` throws, and the one catch at the bottom
+// sets process.exitCode.
+class Stop extends Error {
+  constructor(code) {
+    super('stop');
+    this.code = code;
+  }
+}
 function fail(message) {
   process.stderr.write(`A4 not run: ${message}\n`);
-  process.exit(2);
+  throw new Stop(2);
 }
 
+async function main() {
 const args = process.argv.slice(2);
 let file;
 let useStdin = false;
@@ -47,7 +56,15 @@ try {
 try {
   const report = await runAccountCheck({ fetch, ...creds, keysVia });
   process.stdout.write(formatAccountReport(report));
-  process.exit(report.ok ? 0 : 1);
+  if (!report.ok) throw new Stop(1);
 } catch (e) {
   fail(e instanceof Error ? e.message : 'check failed');
+}
+}
+
+try {
+  await main();
+} catch (e) {
+  if (!(e instanceof Stop)) throw e;
+  process.exitCode = e.code;
 }

@@ -547,7 +547,7 @@ describe('the deploy scripts never enable dispatch (source scan)', () => {
 
 describe('infra/enable-dispatch.sh: the separate, confirmed step', () => {
   const EBASE = { PROJECT_ID: 'demo-project', STREAM_SIGNATURE_FORMS: 'wss+wss_slash', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3' };
-  const CONFIRM = { GATE_C_CONFIRMED: 'gate-c-passed-owner-approved' };
+  const CONFIRM = { GATE_C_CONFIRMED: 'demo-project:r1:r1' };
   const ENABLE = 'infra/enable-dispatch.sh';
 
   it.each([
@@ -555,6 +555,10 @@ describe('infra/enable-dispatch.sh: the separate, confirmed step', () => {
     ['an empty confirmation', { GATE_C_CONFIRMED: '' }],
     ['a casual confirmation', { GATE_C_CONFIRMED: '1' }],
     ['yes', { GATE_C_CONFIRMED: 'yes' }],
+    ['the old fixed phrase', { GATE_C_CONFIRMED: 'gate-c-passed-owner-approved' }],
+    ['another project', { GATE_C_CONFIRMED: 'other-project:r1:r1' }],
+    ['a missing revision', { GATE_C_CONFIRMED: 'demo-project:r1' }],
+    ['an extra part', { GATE_C_CONFIRMED: 'demo-project:r1:r1:r1' }],
   ])('refuses with %s, before any gcloud call', (_n, over) => {
     const sb = makeSandbox();
     const r = sb.run(ENABLE, { ...EBASE, ...over });
@@ -573,6 +577,25 @@ describe('infra/enable-dispatch.sh: the separate, confirmed step', () => {
     expect(resume).toBeGreaterThan(idx(calls, isGatewayReadBack));
     expect(resume).toBeGreaterThan(idx(calls, isTelephonyReadBack));
     expect(changes(calls).map((c) => c.argv.slice(0, 3).join(' '))).toEqual(['scheduler jobs resume']);
+  });
+
+  it.each([
+    ['the gateway revision moved', { gatewayRevision: 'r2' }],
+    ['the telephony revision moved', { telephonyRevision: 'r9' }],
+  ])('refuses a stale attestation when %s, before any change', (_n, doc) => {
+    const sb = makeSandbox();
+    sb.describe(doc);
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/revision/i);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('accepts the attestation bound to the revisions that serve now', () => {
+    const sb = makeSandbox();
+    sb.describe({ gatewayRevision: 'kopichat-voice-gateway-00007-abc', telephonyRevision: 'kopichat-telephony-00012-xyz' });
+    const r = sb.run(ENABLE, { ...EBASE, GATE_C_CONFIRMED: 'demo-project:kopichat-voice-gateway-00007-abc:kopichat-telephony-00012-xyz' });
+    expect(r.status).toBe(0);
   });
 
   it.each([['PAUSED'], ['DISABLED'], ['']])('refuses while the call queue reads %j, before any change: resume it deliberately first', (state) => {
@@ -686,5 +709,186 @@ describe('rendered environment: an injected value is refused before any change',
     expect(env).not.toHaveProperty('FORCE_LIVE_DROP');
     expect(env.GATEWAY_COOLDOWN_SEC).toBe('30');
     expect(env.LIVE_SILENCE_MS).toBe('800');
+  });
+});
+
+
+describe('infra/run-gate-c-call.sh: the one confirmation call, the queue stays PAUSED', () => {
+  const GC = 'infra/run-gate-c-call.sh';
+  const TASK = 'gate-c-task-1';
+  const NAMES = (...ids: string[]) => ids.map((i) => `projects/demo-project/locations/asia-southeast1/queues/outbound-calls/tasks/${i}`).join('\n');
+  const GBASE = {
+    PROJECT_ID: 'demo-project',
+    STREAM_SIGNATURE_FORMS: 'wss+wss_slash',
+    TWILIO_AUTH_TOKEN_SECRET_VERSION: '3',
+    GATE_C_TASK: TASK,
+    STUB_QUEUE_STATE: 'PAUSED',
+    STUB_TASKS: NAMES(TASK, 'queued-scheduled-1', 'queued-retry-2'),
+  };
+  const runs = (calls: Call[]) => calls.filter((c) => c.argv[0] === 'tasks' && c.argv[1] === 'run');
+
+  it('runs exactly the one named task, in the outbound queue and region, and changes nothing else', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GC, GBASE);
+    expect(r.status).toBe(0);
+    const calls = sb.gcloudCalls();
+    expect(changes(calls).map((c) => c.argv)).toEqual([['tasks', 'run', TASK, '--queue', 'outbound-calls', '--location', 'asia-southeast1', '--project', 'demo-project']]);
+  });
+
+  it('never resumes the queue or touches the scheduler (source scan too)', () => {
+    const sb = makeSandbox();
+    sb.run(GC, GBASE);
+    expect(sb.gcloudCalls().filter((c) => c.argv.includes('resume'))).toEqual([]);
+    expect(readFileSync(join(REPO, GC), 'utf8')).not.toMatch(/queues\s+resume|jobs\s+resume/);
+  });
+
+  it('reads the queue before the run and again after it', () => {
+    const sb = makeSandbox();
+    sb.run(GC, GBASE);
+    const calls = sb.gcloudCalls();
+    const run = idx(calls, (c) => c.argv[1] === 'run' && c.argv[0] === 'tasks');
+    const isState = (c: Call) => c.argv.join(' ').startsWith('tasks queues describe');
+    expect(calls.slice(0, run).some(isState)).toBe(true);
+    expect(calls.slice(run + 1).some(isState)).toBe(true);
+  });
+
+  it.each([['RUNNING'], ['DISABLED'], ['UNKNOWN']])('refuses when the queue reads %s, before any change', (state) => {
+    const sb = makeSandbox();
+    const r = sb.run(GC, { ...GBASE, STUB_QUEUE_STATE: state });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/PAUSED/);
+    expect(runs(sb.gcloudCalls())).toEqual([]);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('refuses without GATE_C_TASK, before any gcloud call', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GC, { ...GBASE, GATE_C_TASK: undefined });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/GATE_C_TASK/);
+    expect(sb.gcloudCalls()).toEqual([]);
+  });
+
+  it.each([[''], ['two ids'], ['a,b'], ['a/b'], ['--queue=x'], ['t\nu'], ['../x']])('refuses the task value %j before any gcloud call', (value) => {
+    const sb = makeSandbox();
+    const r = sb.run(GC, { ...GBASE, GATE_C_TASK: value });
+    expect(r.status).not.toBe(0);
+    expect(sb.gcloudCalls()).toEqual([]);
+  });
+
+  it('refuses a task that is not in the queue (and one that is only a prefix of a queued task)', () => {
+    for (const task of ['not-there', 'queued-sched']) {
+      const sb = makeSandbox();
+      const r = sb.run(GC, { ...GBASE, GATE_C_TASK: task });
+      expect(r.status).not.toBe(0);
+      expect(runs(sb.gcloudCalls())).toEqual([]);
+    }
+  });
+
+  it('refuses when the task list is empty or cannot be read', () => {
+    const sb = makeSandbox();
+    expect(sb.run(GC, { ...GBASE, STUB_TASKS: '' }).status).not.toBe(0);
+    expect(runs(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('does not run when Gate B does not pass', () => {
+    const sb = makeSandbox();
+    sb.describe({ voiceUrl: null });
+    const r = sb.run(GC, GBASE);
+    expect(r.status).not.toBe(0);
+    expect(runs(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('fails loudly if the queue no longer reads PAUSED afterwards', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GC, { ...GBASE, STUB_RUN_RESUMES: '1' });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/PAUSED/);
+  });
+
+  it('fails when the run itself fails, and says nothing was resumed', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GC, { ...GBASE, STUB_RUN_FAIL: '1' });
+    expect(r.status).not.toBe(0);
+    expect(sb.gcloudCalls().filter((c) => c.argv.includes('resume'))).toEqual([]);
+  });
+
+  it('prints the revision-bound value to record after the call, and no automatic retry while paused', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GC, GBASE);
+    expect(r.stdout).toContain('GATE_C_CONFIRMED=demo-project:r1:r1');
+    expect(r.stdout).toMatch(/accepted:<label>/);
+    expect(r.stdout).toMatch(/not retried|no automatic retry/i);
+  });
+});
+
+describe('the exact stream URL is read back before and after the attach (item 3)', () => {
+  const OTHER = `wss://kopichat-voice-gateway-other.us-central1.run.app/twilio/stream`;
+  const OTHER_HTTPS = 'https://kopichat-voice-gateway-other.us-central1.run.app';
+  const TB = { PROJECT_ID: 'demo-project', TWILIO_VOICE_FROM: '+6500000000', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: 'wss+wss_slash' };
+
+  it('gateway script: a gateway whose PUBLIC_STREAM_URL is another host of its own inventory is not attached', () => {
+    const sb = makeSandbox();
+    sb.describe({ gatewayPublicUrl: OTHER, gatewayExtraUrls: [OTHER_HTTPS] });
+    const r = sb.run(GATEWAY, BASE);
+    expect(r.status).not.toBe(0);
+    expect(telephonyUpdate(sb.gcloudCalls())).toBeUndefined();
+  });
+
+  it('telephony script: refuses to attach such a gateway, before any change', () => {
+    const sb = makeSandbox();
+    sb.describe({ gatewayPublicUrl: OTHER, gatewayExtraUrls: [OTHER_HTTPS] });
+    const r = sb.run(TELEPHONY, TB);
+    expect(r.status).not.toBe(0);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('telephony script: reads both services back with the exact URL before finishing, and fails if telephony carries another one', () => {
+    const sb = makeSandbox();
+    sb.describe({ voiceUrl: OTHER });
+    const r = sb.run(TELEPHONY, TB);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).not.toMatch(/^Deployed:/m);
+  });
+
+  it('telephony script: finishes when both read back the derived URL', () => {
+    const sb = makeSandbox();
+    const r = sb.run(TELEPHONY, TB);
+    expect(r.status).toBe(0);
+    const reads = sb.gcloudCalls().filter(isTelephonyReadBack);
+    expect(reads.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('deploy-telephony.sh: validates before it changes the local gcloud configuration (item 4)', () => {
+  const configSets = (calls: Call[]) => calls.filter((c) => c.argv[0] === 'config' && c.argv[1] === 'set');
+  it('a hostile caller ID read from the deployed service is refused with no `config set project`', () => {
+    const sb = makeSandbox();
+    sb.describe({ telephonyVoiceFrom: '+6500000000,FORCE_LIVE_DROP=resident:30' });
+    const r = sb.run(TELEPHONY, { PROJECT_ID: 'demo-project', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: 'wss+wss_slash' });
+    expect(r.status).not.toBe(0);
+    expect(configSets(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('the read of the deployed caller ID names the project', () => {
+    const sb = makeSandbox();
+    sb.run(TELEPHONY, { PROJECT_ID: 'demo-project', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: 'wss+wss_slash' });
+    const reads = sb.gcloudCalls().filter(isTelephonyReadBack);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const c of reads) expect(flagValue(c.argv, '--project')).toBe('demo-project');
+  });
+});
+
+describe('helper CLIs flush their output (item 5, Node 26 loses stdout on process.exit after a write)', () => {
+  it.each(['infra/stream-config.mjs', 'infra/check-twilio-account.mjs'])('%s never calls process.exit()', (file) => {
+    expect(readFileSync(join(REPO, file), 'utf8')).not.toMatch(/process\.exit\(/);
+  });
+
+  it('gate-b-readback.sh prints its complete stdout every time, over repeated runs', () => {
+    const sb = makeSandbox();
+    for (let i = 0; i < 25; i++) {
+      const r = sb.run('infra/gate-b-readback.sh', { PROJECT_ID: 'demo-project', STREAM_SIGNATURE_FORMS: 'wss+wss_slash', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3' });
+      expect(r.stdout).toBe('B1 pass\nB2 pass\nB3 pass\nB4 skipped\nGATE B pass\n');
+    }
   });
 });

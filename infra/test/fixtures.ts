@@ -22,9 +22,16 @@ export interface DescribeOptions {
   telephonyTokenVersion?: string;
   /** What telephony runs with as TWILIO_VOICE_FROM (read by the scripts when the variable is not supplied). */
   telephonyVoiceFrom?: string;
+  /** The serving revision each service reports (default r1). */
+  gatewayRevision?: string;
+  telephonyRevision?: string;
+  /** What the gateway runs with as PUBLIC_STREAM_URL, instead of the derived URL (it must still be in its URL inventory). */
+  gatewayPublicUrl?: string;
+  /** Further URLs the gateway reports in its inventory. */
+  gatewayExtraUrls?: string[];
 }
 
-export function service(env: Record<string, string>, secrets: Record<string, [string, string]>, url: string, urls: string[] = [url]): Obj {
+export function service(env: Record<string, string>, secrets: Record<string, [string, string]>, url: string, urls: string[] = [url], revision = 'r1'): Obj {
   return {
     metadata: { annotations: { 'run.googleapis.com/urls': JSON.stringify(urls) } },
     spec: {
@@ -41,7 +48,7 @@ export function service(env: Record<string, string>, secrets: Record<string, [st
         },
       },
     },
-    status: { url, latestCreatedRevisionName: 'r1', latestReadyRevisionName: 'r1', traffic: [{ revisionName: 'r1', percent: 100 }] },
+    status: { url, latestCreatedRevisionName: revision, latestReadyRevisionName: revision, traffic: [{ revisionName: revision, percent: 100 }] },
   };
 }
 
@@ -52,13 +59,15 @@ export function describeDocs(o: DescribeOptions = {}): { gateway: Obj; telephony
   const gwSecrets: Record<string, [string, string]> = { TWILIO_AUTH_TOKEN: ['twilio-auth-token', o.tokenVersion ?? '3'] };
   if (o.nextVersion) gwSecrets.TWILIO_AUTH_TOKEN_NEXT = ['twilio-auth-token', o.nextVersion];
   const gateway = service(
-    { STREAM_SIGNATURE_MODE: o.mode ?? 'enforce', STREAM_SIGNATURE_FORMS: o.forms ?? 'wss+wss_slash', PUBLIC_STREAM_URL: url, ...(o.gatewayEnv ?? {}) },
+    { STREAM_SIGNATURE_MODE: o.mode ?? 'enforce', STREAM_SIGNATURE_FORMS: o.forms ?? 'wss+wss_slash', PUBLIC_STREAM_URL: o.gatewayPublicUrl ?? url, ...(o.gatewayEnv ?? {}) },
     gwSecrets,
     `https://${host}`,
+    [`https://${host}`, ...(o.gatewayExtraUrls ?? [])],
+    o.gatewayRevision ?? 'r1',
   );
   const telEnv: Record<string, string> = { TWILIO_VOICE_FROM: o.telephonyVoiceFrom ?? '+6500000000' };
   if (o.voiceUrl !== null) telEnv.VOICE_STREAM_URL = o.voiceUrl ?? url;
-  const telephony = service(telEnv, { TWILIO_AUTH_TOKEN: ['twilio-auth-token', o.telephonyTokenVersion ?? o.tokenVersion ?? '3'] }, 'https://kopichat-telephony-x.run.app');
+  const telephony = service(telEnv, { TWILIO_AUTH_TOKEN: ['twilio-auth-token', o.telephonyTokenVersion ?? o.tokenVersion ?? '3'] }, 'https://kopichat-telephony-x.run.app', ['https://kopichat-telephony-x.run.app'], o.telephonyRevision ?? 'r1');
   return { gateway, telephony };
 }
 

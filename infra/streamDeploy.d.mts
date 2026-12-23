@@ -36,7 +36,7 @@ export interface GateBInput {
   /** Absent only for a gateway-side read (`expected.gatewayOnly`); otherwise a missing document fails the gate. */
   telephony?: Record<string, any>;
   callQueue?: Record<string, any>;
-  expected: { forms: string; tokenVersion: string; nextVersion?: string; drill?: boolean; gatewayOnly?: boolean };
+  expected: { forms: string; tokenVersion: string; nextVersion?: string; drill?: boolean; gatewayOnly?: boolean; streamUrl?: string };
 }
 export interface GateBCheck {
   id: 'B1' | 'B2' | 'B3' | 'B4';
@@ -48,5 +48,9 @@ export interface GateBResult {
   scope: 'full' | 'gateway';
   checks: GateBCheck[];
 }
+export function servingRevisions(
+  gateway: Record<string, any>,
+  telephony: Record<string, any>,
+): { errors: string[]; gateway: string; telephony: string };
 export function evaluateGateB(input: GateBInput): GateBResult;
 export function formatGateB(result: GateBResult): string;

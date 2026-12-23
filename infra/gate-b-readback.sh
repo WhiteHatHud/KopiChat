@@ -8,10 +8,10 @@
 # approved deploy, before any call. Nothing in the repository runs it unprompted.
 #
 #   PROJECT_ID=... STREAM_SIGNATURE_FORMS=wss+wss_slash TWILIO_AUTH_TOKEN_SECRET_VERSION=3 \
-#     [TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION=4] [GATE_B_DRILL=1 [CALL_QUEUE=outbound-calls]] \
+#     [TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION=4] [EXPECTED_STREAM_URL=wss://...] [GATE_B_DRILL=1 [CALL_QUEUE=outbound-calls]] \
 #     ./infra/gate-b-readback.sh
 #
-# The expected values are the ones the deploy was approved with. GATE_B_DRILL=1 also expects the call
+# The expected values are the ones the deploy was approved with. EXPECTED_STREAM_URL (the derived URL), when set, must equal both services' URLs exactly. GATE_B_DRILL=1 also expects the call
 # queue at maxAttempts 1 and maxRetryDuration 0s (B4); an absent duration is reported unconfirmed.
 set -euo pipefail
 

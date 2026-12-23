@@ -160,7 +160,7 @@ curl -fsS "${GATEWAY_URL}/health" || {
 echo
 
 echo "==> Gate B, gateway side (before telephony is attached)"
-gateway_readback "$PROJECT_ID" "$REGION" || {
+gateway_readback "$PROJECT_ID" "$REGION" "$STREAM_URL" || {
   echo "Gate B (gateway side) did not pass. This run did not change VOICE_STREAM_URL; dispatch and the call queue remain paused." >&2
   exit 1
 }
@@ -172,7 +172,7 @@ gcloud run services update "$TELEPHONY" --project "$PROJECT_ID" --region "$TASKS
 echo "==> Gate B, gateway and telephony"
 # The gateway region goes first: assignments in a prefix list are expanded left to right, so naming REGION first would
 # hand the gateway read the telephony region.
-GATEWAY_REGION="$REGION" REGION="$TASKS_REGION" infra/gate-b-readback.sh || {
+EXPECTED_STREAM_URL="$STREAM_URL" GATEWAY_REGION="$REGION" REGION="$TASKS_REGION" infra/gate-b-readback.sh || {
   echo "Gate B did not pass after telephony was pointed at the gateway. Dispatch and the call queue remain paused: do not enable them." >&2
   exit 1
 }
@@ -180,5 +180,5 @@ GATEWAY_REGION="$REGION" REGION="$TASKS_REGION" infra/gate-b-readback.sh || {
 echo "Deployed: ${GATEWAY_URL}"
 echo "Gate B passed on both services. Cloud Scheduler dispatch and the call queue (${CALL_QUEUE_NAME}) are PAUSED and this script leaves them paused."
 echo "Next: Gate C, an owner-approved confirmation call on this exact configuration (staff Call now to a registered test phone, accepted:<label>)."
-echo "That call needs the queue: after checking its backlog, resume it deliberately (gcloud tasks queues resume ${CALL_QUEUE_NAME} --location ${TASKS_REGION}); resuming releases anything queued."
-echo "Only after Gate C passes and the owner approves, enable scheduled calls with infra/enable-dispatch.sh (see its header)."
+echo "The queue STAYS PAUSED for that call (resuming it would also dispatch every queued scheduled dial, retry and staff request): staff makes one Call now (a paused queue accepts it), then infra/run-gate-c-call.sh runs that one task by name and re-checks the queue is still PAUSED."
+echo "Only after Gate C passes and the owner approves, resume the queue deliberately (after reviewing its backlog) and enable scheduled calls with infra/enable-dispatch.sh (see its header)."

@@ -43,7 +43,9 @@ case "$args" in
   *" tasks queues pause "*) [[ -n "\${STUB_QUEUE_STUCK:-}" ]] || : > "$STUB_LOG.paused.$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"; exit 0 ;;
   *" tasks queues describe "*"value(state)"*)
     q="$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"
-    if [[ -e "$STUB_LOG.paused.$q" ]]; then printf 'PAUSED'; else printf '%s' "\${STUB_QUEUE_STATE:-RUNNING}"; fi; exit 0 ;;
+    if [[ -e "$STUB_LOG.resumed" ]]; then printf 'RUNNING'; elif [[ -e "$STUB_LOG.paused.$q" ]]; then printf 'PAUSED'; else printf '%s' "\${STUB_QUEUE_STATE:-RUNNING}"; fi; exit 0 ;;
+  *" tasks list "*) printf '%s' "\${STUB_TASKS:-}"; exit 0 ;;
+  *" tasks run "*) [[ -n "\${STUB_RUN_FAIL:-}" ]] && exit 1; [[ -n "\${STUB_RUN_RESUMES:-}" ]] && : > "$STUB_LOG.resumed"; exit 0 ;;
   *" scheduler jobs describe "*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; exit 0 ;;
   *" run services describe "*"--format=json"*)
     if [[ -n "\${STUB_JSON_DIR:-}" ]]; then
@@ -160,6 +162,7 @@ export const READ_ONLY_PREFIXES: readonly (readonly string[])[] = [
   ['secrets', 'describe'],
   ['secrets', 'versions', 'describe'],
   ['tasks', 'queues', 'describe'],
+  ['tasks', 'list'],
   ['scheduler', 'jobs', 'describe'],
   ['scheduler', 'jobs', 'list'],
   ['iam', 'service-accounts', 'describe'],
