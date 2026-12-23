@@ -65,6 +65,8 @@ Independent review: Sol Medium, three rounds. The verdict is approve with notes.
 
 ## Next steps
 
+**Superseded (2026-12-23):** Phase 3E and 3F are merged and `faheem` is pushed; the deploy hazard below is addressed by the 3F scripts. See the [consolidated Phase 3 handoff](2026-12-23-phase3-consolidated.md).
+
 1. **Phase 3E** is reviewed and merged locally (see above). Pushing `faheem` with it needs owner approval because of the deploy hazard.
 2. **Owner questions in plan section 14.** Q10 (stream-route request logging) and Q13 (wiring the guard into the three phase scripts) affect local code; the others gate live steps only.
 3. **Deploy-web workflow variables** (Phase 3A follow-up). Setting them still needs owner approval.

@@ -3,7 +3,7 @@
 - Date: 2026-12-23
 - Branch: `t3/phase3f-deploy-readiness` (worktree `/home/nitecry7/.t3/worktrees/KopiChat/t3-a0e9d0fe-0de8822cb6748d28`)
 - Base: `350622a` (local `faheem`, Phase 3E merged)
-- Status: implemented and tested against mocks and stubs only. **Nothing is deployed. No infra script, `test-phases` script, gcloud, curl to a real host, Twilio, Firebase or any live service was run.** Not pushed, not merged. Owner approvals recorded from the task brief: plan Q10 (stream route request log) and Q13 (dial entry points).
+- Status: implemented and tested against mocks and stubs only; merged into `faheem` as `95016c5` on 2026-12-23. **Nothing is deployed. No infra script, `test-phases` script, gcloud, curl to a real host, Twilio, Firebase or any live service was run.** Owner approvals recorded from the task brief: plan Q10 (stream route request log) and Q13 (dial entry points).
 - Plan: [twilio-ws-signature-plan.md](../verification/twilio-ws-signature-plan.md) (sections 3.1, 3.7, 4.1, 4.2, 7.2, 8, 9, 14); [ADR 0009](../adr/0009-twilio-media-stream-signature-verification.md) (still **Proposed**).
 
 ## Commits
@@ -48,9 +48,8 @@
 ## Results
 
 - `npm run typecheck`: clean.
-- `npm run check`: **126 files passed, 4 skipped; 2249 tests passed, 64 skipped** (Phase 3E: 2037 / 64).
-- `npm run build`: passes. `npm run build -w @kopichat/web`: passes.
-- `npm run test:emulator` (Java 25 by PATH prefix, no credentials): **130 files, 2313 tests passed, none skipped**.
+- Final, on `faheem` after the merge (`95016c5`): `npm ci` clean; `npm run check` **127 files passed, 4 skipped; 2,445 tests passed, 64 skipped**; both builds pass; `npm run test:emulator` (Java 25 by PATH prefix, no credentials) **131 files, 2,509 passed, none skipped**. `infra/test` alone: 355 passed.
+- Before review round 1: `npm run check` 126 files, 2,249 passed, 64 skipped; emulator 2,313 (Phase 3E: 2,037 / 2,101).
 - `node --check` on the three phase scripts (parse only, nothing executed): clean.
 
 ## Deviations and decisions to confirm
@@ -136,13 +135,13 @@ The re-review resolved B2, I3 (env injection), I4, I5 and the placeholders. Five
 
 ## What still needs owner approval
 
-Every live step in the plan: Q1 to Q9, Q11 (the isolated queue drill values), Q12 (running A4 from your own shell with the Account SID and token, using `infra/check-twilio-account.mjs`), Q14; the first approved isolated deploy; Gate B against it; the discovery call (E3); pushing or merging this branch. Independent review (AGENTS.md section 6) of the deploy scripts, A4 helper, destination guard wiring and the log change was done once (round 1, below) and its findings are fixed; **a re-review of the round 1 changes has not been done**.
+Every live step in the plan: Q1 to Q9, Q11 (the isolated queue drill values), Q12 (running A4 from your own shell with the Account SID and token, using `infra/check-twilio-account.mjs`), Q14; the first approved isolated deploy; Gate B against it; the discovery call (E3); pushing or merging this branch. Independent review (AGENTS.md section 6) of the deploy scripts, A4 helper, destination guard wiring and the log change was done once (round 1, below) and its findings are fixed; rounds 1 and 2 were re-reviewed by Sol, and the orchestrator's round 3 fixes were confirmed by Sol Low with two important findings, fixed in `1c089e1` (stub fidelity and output wording) and **not re-reviewed**, to avoid another cycle.
 
 ## Resume
 
 1. `git switch t3/phase3f-deploy-readiness`; read `AGENTS.md`, this file, the plan section 3.7.
 2. `npm ci && npm run check && npm run build && npm run build -w @kopichat/web`; emulator: `export PATH="/usr/lib/jvm/java-25-openjdk-amd64/bin:$PATH"; unset GOOGLE_APPLICATION_CREDENTIALS; npm run build && npm run test:emulator`.
-3. Next: a re-review of review round 2 (give the reviewer the brief and `git diff ff18118..HEAD`), then the owner's decisions above. Do not run `infra/*` or `test-phases/*.mjs` without approval.
+3. 3F is merged into `faheem` (`95016c5`). Next: the owner's decisions above and the [Phase 4 checklist](../verification/phase4-live-verification-checklist.md). Do not run `infra/*` or `test-phases/*.mjs` without approval.
 
 ## Review round 3 (orchestrator fixes)
 
