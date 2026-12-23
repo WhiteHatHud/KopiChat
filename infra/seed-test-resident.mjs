@@ -2,7 +2,7 @@
 // deployed pipeline places a real call end to end. Each resident is called at most once a day,
 // so every run creates a new resident and deactivates the previous test residents.
 // Test residents get made-up names from services/analyzer/eval/demo-names.json, in order.
-// Usage: node infra/seed-test-resident.mjs <project-id> --org <org-id> <phone E.164, e.g. +6591234567> [HH:mm|now] [family phone E.164]
+// Usage: node infra/seed-test-resident.mjs <project-id> --org <org-id> <phone E.164, e.g. +65XXXXXXXX> [HH:mm|now] [family phone E.164]
 // --org is the organization whose staff will see the resident (and its cases).
 // The family phone receives emergency SMS and alert calls (a Verified Caller ID on a Twilio trial).
 // Requires `gcloud auth application-default login`.

@@ -4,7 +4,7 @@
 //
 // List only phones and inboxes whose holder has agreed to be rung and messaged by KopiChat, and say who
 // that is. The file is a JSON array:
-//   [{ "id": "phone-a", "label": "Test phone A", "phone": "+6591234567", "email": "ops@kopichat.example",
+//   [{ "id": "phone-a", "label": "Test phone A", "phone": "+65XXXXXXXX", "email": "ops@kopichat.example",
 //      "holder": "Wei Ling (presenter)", "consentedAt": "2026-12-07T09:00:00+08:00" }]
 // Each entry needs a phone or an email. Running it again replaces the whole list.
 //
@@ -75,7 +75,7 @@ async function readDestinations(path) {
     if (!label || label.length > 60) fail(`${where} (${id}): label must be 1-60 characters.`);
     if (!holder || holder.length > 100) fail(`${where} (${id}): say who holds it and agreed (holder).`);
     if (!phone && !email) fail(`${where} (${id}): needs a phone or an email.`);
-    if (phone && !E164.test(phone)) fail(`${where} (${id}): phone must be E.164, e.g. +6591234567.`);
+    if (phone && !E164.test(phone)) fail(`${where} (${id}): phone must be E.164, e.g. +65XXXXXXXX.`);
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(`${where} (${id}): email does not look right.`);
     if (!Number.isFinite(consentedAt) || consentedAt > Date.now()) fail(`${where} (${id}): consentedAt must be a past date and time.`);
     return {
