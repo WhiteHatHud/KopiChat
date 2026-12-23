@@ -93,6 +93,10 @@ When resuming work, read in this order before acting: `AGENTS.md`, the latest fi
 - No secrets, real phone numbers, or real addresses in the diff, logs, or docs.
 - A handoff is written if work is unfinished or passes to someone else.
 
+### Frontend changes
+
+Substantive changes to `apps/web` behaviour or UI need browser verification against `npm run preview:local` with synthetic fixtures only. Use Playwright or Chrome DevTools, and record the scenarios checked and the evidence in the handoff. See [the Phase 3C report](docs/verification/phase3c-frontend-verification.md) for an example. Visual design work follows `PRODUCT.md` and `DESIGN.md` where they exist. Creating those documents or changing the design system needs the frontend owner's approval.
+
 ## 11. Context canary (optional, per person)
 
 A contributor may configure a private canary in their agent's personal, untracked instructions and ask the agent to emit it at the start of its first reply after reading this file. This file defines no token or form of address, and no personal canary may be committed.
