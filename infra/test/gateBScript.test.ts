@@ -22,8 +22,8 @@ function svc(env: Record<string, string>, secrets: Record<string, [string, strin
 
 function fixtures(over: { voiceUrl?: string; queue?: object } = {}) {
   const sb = makeSandbox();
-  const dir = join(sb.dir, 'json');
-  mkdirSync(dir);
+  const dir = join(sb.dir, 'gate-b-fixtures');
+  mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'kopichat-voice-gateway.json'), JSON.stringify(
     svc({ STREAM_SIGNATURE_MODE: 'enforce', STREAM_SIGNATURE_FORMS: 'wss+wss_slash', PUBLIC_STREAM_URL: URL_ }, { TWILIO_AUTH_TOKEN: ['twilio-auth-token', '3'] }, `https://${HOST}`)));
   writeFileSync(join(dir, 'kopichat-telephony.json'), JSON.stringify(

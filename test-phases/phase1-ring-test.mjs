@@ -83,7 +83,7 @@ try {
 
   const to = requireEnv('TEST_CALL_TO');
   if (!E164.test(to)) {
-    throw new Error('TEST_CALL_TO must be in E.164 format (e.g. +6591234567).');
+    throw new Error('TEST_CALL_TO must be in E.164 format (e.g. +65XXXXXXXX).');
   }
   if (to === from) {
     throw new Error(

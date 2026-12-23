@@ -15,7 +15,8 @@
 | `bab8405` | `test-phases`: all four dials through the destination guard |
 | `f1af5b8` | Gateway: stream route request log is exactly `{method, route}` |
 | `8fead88` | README, ADR 0009, plan section 14, `.env.example`, this handoff |
-| (review-fix commit) | Advisor review fixes: `--project` on the secret reads, phase 3 pending-stream behaviour, Gate B telephony serving check, A4 usage, evidence and notes below |
+| `0540401` | Advisor review fixes: `--project` on the secret reads, phase 3 pending-stream behaviour, Gate B telephony serving check, A4 usage, evidence and notes below |
+| (review round 1) | Independent security review fixes: readiness before the call path, `deploy-code.sh` Gate A bypass, rendered-env validation, Gate B strictness, stub harness, synthetic numbers (section "Review round 1") |
 
 ## What changed
 
@@ -61,6 +62,35 @@
 6. **`gcloud tasks queues update` with no `--max-retry-duration`** leaves an existing queue's value; to **restore** after a drill set both knobs explicitly (for example `CALL_QUEUE_MAX_ATTEMPTS=10 CALL_QUEUE_MAX_RETRY_DURATION=<previous value>`). The previous value is not recorded in the repository.
 7. **Added a read** `gcloud secrets versions describe <N> --secret twilio-auth-token` (read-only, before any change) to both scripts so a wrong pinned number fails early. This needs the caller to be able to read secret metadata.
 
+## Review round 1 (independent security review, changes requested)
+
+Fixed test-first (AGENTS.md section 5): the new tests were written and run against the unmodified scripts and modules first.
+
+**Failing-first evidence.** Against the round-0 scripts and modules (`0540401`) the new and extended tests gave **105 failed of 293** (`infra/test`: `deployScripts` 42 failed, `gateB` 19, `streamDeploy` 44; the 188 existing tests still passed). The two decisive reds: with `STUB_HEALTH_FAIL=1` the unmodified gateway script **exited 0 and still updated telephony** (`expected +0 not to be +0`), and the unmodified scripts never read the gateway back before attaching telephony (`expected -1 to be greater than 18`, no pause or read-back call in the log). The stub harness was red first on its own: `harness.test.ts` **7 failed of 17** against the old `stubs.ts` (`run deploy describe`, `secrets versions access`, `tasks queues update --description list` all counted as reads; `PATH` still held `/usr/bin:/bin`).
+
+| # | Finding | Fix | Where |
+| --- | --- | --- | --- |
+| B1 | A failed health check (`curl ... && echo`) did not stop the script; a passing one attached telephony before any read-back; `deploy-telephony.sh` created the every-minute job on a fresh install | Health failure is fatal (`\|\| exit 1`, both scripts). Gateway script order is now: Gate A, deploy, health, dispatch confirmed PAUSED, **gateway-side Gate B read-back**, only then `VOICE_STREAM_URL`, then Gate B over both services (`infra/gate-b-readback.sh`); a failure at either read-back exits non-zero and says dispatch stays paused. The telephony script pauses an existing job before the rollout, updates it only while paused, confirms `PAUSED`, and does **not create** a missing job. A failed scheduler read is not taken for "no job" (`dispatch_state` falls back to a list and fails if it cannot tell). The one place that enables dispatch is the new `infra/enable-dispatch.sh`: refuses without `GATE_C_CONFIRMED=gate-c-passed-owner-approved` (a statement, not a check), re-reads Gate B, then resumes or creates the job. | `infra/deploy-voice-gateway.sh`, `deploy-telephony.sh`, `enable-dispatch.sh`, `lib.sh`, `streamDeploy.mjs` (`gatewayOnly`), `stream-config.mjs` (`gate-b-gateway`) |
+| B2 | `deploy-code.sh voice-gateway` skipped Gate A | `voice-gateway` is rejected during target validation, before any call, with a message naming `infra/deploy-voice-gateway.sh` | `infra/deploy-code.sh` |
+| I3 | A comma in an interpolated value could add keys (`FORCE_LIVE_DROP`) to `--set-env-vars` | Each rendered env/secrets string is built in Node (`render gateway-env`, `gateway-secrets`, `telephony-env`, `telephony-secrets`, `telephony-attach`), every value held to `[A-Za-z0-9._:/@+-]`, the **complete** string parsed back as gcloud would and compared with the intended items (no unknown, duplicate or missing key, no `^X^` prefix, no line break, `FORCE_LIVE_DROP` never), and refused with the variable name only. Operator inputs are also checked in Gate A, so a hostile value stops before any gcloud call. The scripts render before the first change and pass the validated string. No alternate delimiter is used because no legitimate value contains a comma. | `infra/streamDeploy.mjs`, both deploy scripts |
+| I4 | Gate B accepted a plaintext `TWILIO_AUTH_TOKEN_NEXT` when none was expected, and a URL inventory it could not read | When no secondary token is expected the whole entry must be absent; when one is, it must be exactly one secret reference (never a plaintext `value`); the primary and telephony token entries must also be single secret references. An unreadable or empty `run.googleapis.com/urls` annotation makes B2 and B3 **unconfirmed** (the gate is not ok); a hard failure still wins | `infra/streamDeploy.mjs` |
+| I5 | The stub `PATH` included `/usr/bin:/bin` and any `describe`/`list`/`access` argument counted as a read | `PATH` is the stub directory plus a directory of symlinks to 12 named utilities (`HOST_UTILITIES`); a test proves `ls`, `awk` and `python3` are not reachable. `isMutating` matches the exact leading words of the 11 read-only commands (`run services describe`, `secrets versions describe`, `tasks queues describe`, `scheduler jobs describe\|list`, ...); `secrets versions access` is deliberately not a read | `infra/test/stubs.ts` |
+| Doc | `+6591234567` used as a "synthetic" example | Replaced with the non-dialable `+65XXXXXXXX` / `+65YYYYYYYY` in `test-phases/phase1.env.example`, `test-phases/README.md` and the phase 1 error message, and with `+6500000001` to `+6500000003` in `testPhasesWiring.test.ts` | see below for what was not touched |
+
+**Decisions to confirm.**
+1. The **telephony script now also reads an existing gateway back** (gateway-side Gate B) before it re-points `VOICE_STREAM_URL`, so a telephony redeploy needs `STREAM_SIGNATURE_FORMS` while a gateway exists. Same hazard as the gateway script, so the same gate.
+2. **Redeploying either script pauses an enabled job** and leaves it paused; scheduled calls then resume only through `infra/enable-dispatch.sh`. That is a behaviour change for a production redeploy and is intended.
+3. The call queue (`outbound-calls`) is **not** paused: Gate C2 is a staff "Call now" and needs it. "Call placement remains gated" therefore means: no scheduled dispatch, and the only call is the owner-approved confirmation call.
+4. `GATE_C_CONFIRMED` is an attestation by the operator, not a verification; the script cannot know Gate C passed.
+5. The notifier and analyzer scripts still create their own sweep jobs (`deploy-notifier.sh`, `deploy-analyzer.sh`); those are the outbox sweep and the retention purge, not call dispatch, and were not changed.
+
+**Not changed / not verified.**
+- Still not run against real `gcloud`: `gcloud scheduler jobs pause|resume|create http|update http|list`, `--format 'value(state)'` returning `PAUSED`, and that `jobs update http` leaves a paused job paused are **assumed** from gcloud's documented behaviour, not observed. The `run.googleapis.com/urls` annotation is still assumed; with the stricter rule a describe without it makes B2 and B3 **unconfirmed**, so the deploy would stop at the gateway read-back (a safe failure, but one a real run could hit).
+- Synthetic-number cleanup is limited to this diff. `infra/set-demo-destinations.mjs`, `infra/seed-test-resident.mjs` (examples) and `services/telephony/test/testPhasesDestination.test.ts` (Phase 3E, outside the 3F scope) still contain `+6591234567` / `+6598765432` / `+6561234567`.
+- No re-review of this round has been done.
+
+**Results (round 1).** `npm run check`: 127 files passed, 4 skipped; **2383 tests passed**, 64 skipped (round 0: 2249). `npm run build` and `npm run build -w @kopichat/web` pass. `npm run test:emulator` (Java 25 by PATH prefix, no credentials): 131 files, **2447 tests passed**, none skipped.
+
 ## Not verified (say so, do not assume)
 
 - Nothing was run on real `gcloud`, Cloud Run, Cloud Tasks, Secret Manager or Twilio. The scripts ran only under `env -i` with stub `gcloud` and `curl` (asserted first on `PATH`; `gcloud` is not installed here).
@@ -72,9 +102,7 @@
 
 ## Deploy sequence hazards (read before any approval)
 
-- `infra/deploy-voice-gateway.sh` points telephony's `VOICE_STREAM_URL` at the gateway right after the health check. **Gate B cannot run in between**, so Cloud Scheduler must already be paused (provider plan G7) before the first run, and the isolated project must be used first.
-- `infra/deploy-code.sh voice-gateway` rolls a new image onto an existing service and keeps its environment, so it does not pass through Gate A; it is safe only while the service already carries the full signature configuration. It was not changed (outside this task's files). `deploy-notifier.sh` (`:102-103`) and `deploy-analyzer.sh` (`:92-93`) update the gateway with `--update-env-vars` (read, not assumed), which preserves the rest. Their own full deploys use `--set-env-vars` only on their own services.
-- `deploy-telephony.sh` also creates the every-minute Cloud Scheduler job (`kopichat-dispatch`), so on a fresh project the Scheduler pause has to happen **between** the telephony and gateway scripts (or the job must not be reached with a signing gateway absent). Plan provider G7 applies.
+- **Superseded by review round 1.** `infra/deploy-voice-gateway.sh` no longer attaches telephony right after the health check: the health check is fatal, dispatch is confirmed paused, the gateway is read back (Gate B, gateway side) and only then is `VOICE_STREAM_URL` set, followed by Gate B over both services. `infra/deploy-code.sh` no longer accepts `voice-gateway`. Neither deploy script enables Cloud Scheduler dispatch; `infra/enable-dispatch.sh` does, behind `GATE_C_CONFIRMED`. See "Review round 1".
 - **B3 only sees URLs in the describe output.** Custom domain mappings may not appear there, so the owner must check domain mappings separately.
 - A gateway revision built from this branch refuses to start on Cloud Run without the configuration these scripts now supply; deploying it by any other path still hits that hazard.
 
@@ -87,10 +115,10 @@
 
 ## What still needs owner approval
 
-Every live step in the plan: Q1 to Q9, Q11 (the isolated queue drill values), Q12 (running A4 from your own shell with the Account SID and token, using `infra/check-twilio-account.mjs`), Q14; the first approved isolated deploy; Gate B against it; the discovery call (E3); pushing or merging this branch. Independent review (AGENTS.md section 6) of the deploy scripts, A4 helper, destination guard wiring and the log change has **not** been done.
+Every live step in the plan: Q1 to Q9, Q11 (the isolated queue drill values), Q12 (running A4 from your own shell with the Account SID and token, using `infra/check-twilio-account.mjs`), Q14; the first approved isolated deploy; Gate B against it; the discovery call (E3); pushing or merging this branch. Independent review (AGENTS.md section 6) of the deploy scripts, A4 helper, destination guard wiring and the log change was done once (round 1, below) and its findings are fixed; **a re-review of the round 1 changes has not been done**.
 
 ## Resume
 
 1. `git switch t3/phase3f-deploy-readiness`; read `AGENTS.md`, this file, the plan section 3.7.
 2. `npm ci && npm run check && npm run build && npm run build -w @kopichat/web`; emulator: `export PATH="/usr/lib/jvm/java-25-openjdk-amd64/bin:$PATH"; unset GOOGLE_APPLICATION_CREDENTIALS; npm run build && npm run test:emulator`.
-3. Next: independent review (give the reviewer the brief and `git diff 350622a..HEAD`), then the owner's decisions above. Do not run `infra/*` or `test-phases/*.mjs` without approval.
+3. Next: a re-review of review round 1 (give the reviewer the brief and `git diff 0540401..HEAD`), then the owner's decisions above. Do not run `infra/*` or `test-phases/*.mjs` without approval.

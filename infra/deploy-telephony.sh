@@ -8,6 +8,15 @@
 # CALL_QUEUE_MAX_ATTEMPTS (default 10, the current behaviour) and CALL_QUEUE_MAX_RETRY_DURATION
 # (unset: the flag is not passed). The stream URL is not an input: it comes from the same definition
 # deploy-voice-gateway.sh uses (infra/streamDeploy.mjs). Gate A (plan 3.7) runs before anything is changed.
+#
+# Cloud Scheduler dispatch is never enabled here. An existing `kopichat-dispatch` job is paused before the new
+# revision rolls out, updated while paused and confirmed PAUSED; a missing job is NOT created (a created job is
+# enabled and fires within a minute). infra/enable-dispatch.sh, a separate step that needs Gate B and an
+# owner-confirmed Gate C, creates or resumes it.
+#
+# When the voice gateway already exists, this script re-points VOICE_STREAM_URL at it. It does so only after a
+# gateway-side Gate B read-back passes, which needs STREAM_SIGNATURE_FORMS (the approved forms, `+` separated) and
+# the same TWILIO_AUTH_TOKEN_SECRET_VERSION (and TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION if one is mounted).
 set -euo pipefail
 
 : "${PROJECT_ID:?Set PROJECT_ID to your Google Cloud project ID}"
@@ -15,7 +24,6 @@ REGION="${REGION:-asia-southeast1}"
 SERVICE=kopichat-telephony
 REPO=kopichat
 QUEUE=outbound-calls
-JOB=kopichat-dispatch
 RUNTIME_SA="kopichat-telephony@${PROJECT_ID}.iam.gserviceaccount.com"
 INVOKER_SA="kopichat-tasks@${PROJECT_ID}.iam.gserviceaccount.com"
 BUILD_SA="kopichat-build@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -33,8 +41,46 @@ STREAM_URL="$(node infra/stream-config.mjs url "$PROJECT_NUMBER" "$GATEWAY_REGIO
 gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_SECRET_VERSION" --secret twilio-auth-token --project "$PROJECT_ID" >/dev/null \
   || { echo "Secret twilio-auth-token has no version ${TWILIO_AUTH_TOKEN_SECRET_VERSION}." >&2; exit 1; }
 
+# An existing gateway is only attached after it has been read back (plan 3.7 Gate B, gateway side): read-only and
+# naming the project, so it runs before anything changes.
+GATEWAY_EXISTS=""
+if gcloud run services describe kopichat-voice-gateway --project "$PROJECT_ID" --region "$GATEWAY_REGION" >/dev/null 2>&1; then
+  GATEWAY_EXISTS=1
+  [[ -n "${STREAM_SIGNATURE_FORMS:-}" ]] || {
+    echo "The voice gateway exists: set STREAM_SIGNATURE_FORMS (the approved forms) so it can be read back before telephony is pointed at it." >&2
+    exit 1
+  }
+  gateway_readback "$PROJECT_ID" "$GATEWAY_REGION" || {
+    echo "Gate B (gateway side) did not pass: the existing gateway is not the approved signing configuration. Nothing was changed." >&2
+    exit 1
+  }
+fi
+
 gcloud config set project "$PROJECT_ID" >/dev/null
 VOICE_FROM="$(twilio_number TWILIO_VOICE_FROM "$SERVICE" "$REGION")"
+URL="https://${SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
+
+# The complete --set-env-vars / --set-secrets strings are built and validated in Node (no delimiter collision, no
+# duplicate or unexpected key, no FORCE_LIVE_DROP) before anything is changed. --set-env-vars replaces every
+# variable, so VOICE_STREAM_URL is kept (conversation stays enabled) once the gateway exists. The breaker values
+# are read from the environment inside the renderer: the gateway reads the same two, and a cooldown set on one
+# service only means one of them is testing the fault against a window the other is not honouring. Set both or neither.
+DERIVED=(
+  "PUBLIC_BASE_URL=${URL}"
+  "TWILIO_VOICE_FROM=${VOICE_FROM}"
+  "GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
+  "TASKS_LOCATION=${REGION}"
+  "CALL_QUEUE=${QUEUE}"
+  "TASKS_INVOKER_SA=${INVOKER_SA}"
+  "TASK_CALLER_EMAILS=${INVOKER_SA}"
+)
+[[ -z "$GATEWAY_EXISTS" ]] || DERIVED+=("VOICE_STREAM_URL=${STREAM_URL}")
+TELEPHONY_ENV="$(node infra/stream-config.mjs render telephony-env "${DERIVED[@]}")"
+TELEPHONY_SECRETS="$(node infra/stream-config.mjs render telephony-secrets)"
+
+# Before a new revision can dial, dispatch is paused (and confirmed). Nothing below enables it.
+echo "==> Pausing dispatch"
+pause_dispatch "$PROJECT_ID" "$REGION" || exit 1
 
 echo "==> Enabling APIs"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
@@ -99,34 +145,31 @@ gcloud builds submit --config cloudbuild.yaml --service-account "projects/${PROJ
   --substitutions "_SERVICE=telephony,_IMAGE=${IMAGE}" .
 
 echo "==> Deploying Cloud Run"
-URL="https://${SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
-# --set-env-vars replaces every variable, so keep the conversation enabled once the gateway exists.
-STREAM_ENV=""
-if gcloud run services describe kopichat-voice-gateway --region "$GATEWAY_REGION" >/dev/null 2>&1; then
-  STREAM_ENV=",VOICE_STREAM_URL=${STREAM_URL}"
-fi
-# The gateway reads the same two, and a cooldown set on one service only means one of them is
-# testing the fault against a window the other is not honouring. Set both or neither.
-BREAKER_ENV=""
-[[ -n "${GATEWAY_COOLDOWN_SEC:-}" ]] && BREAKER_ENV=",GATEWAY_COOLDOWN_SEC=${GATEWAY_COOLDOWN_SEC}"
-[[ -n "${GATEWAY_TRANSIENT_FAILURES:-}" ]] && BREAKER_ENV="${BREAKER_ENV},GATEWAY_TRANSIENT_FAILURES=${GATEWAY_TRANSIENT_FAILURES}"
 # Public ingress is required for Twilio webhooks; /tasks/* checks Google OIDC tokens and
 # /twilio/* checks Twilio signatures inside the app.
 gcloud run deploy "$SERVICE" --image "$IMAGE" --region "$REGION" --service-account "$RUNTIME_SA" \
   --allow-unauthenticated --min-instances 1 --max-instances 10 --cpu 1 --memory 512Mi \
   --concurrency 80 --timeout 60 --cpu-boost \
-  --set-env-vars "PUBLIC_BASE_URL=${URL},TWILIO_VOICE_FROM=${VOICE_FROM},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},TASKS_LOCATION=${REGION},CALL_QUEUE=${QUEUE},TASKS_INVOKER_SA=${INVOKER_SA},TASK_CALLER_EMAILS=${INVOKER_SA}${STREAM_ENV}${BREAKER_ENV}" \
-  --set-secrets "TWILIO_ACCOUNT_SID=twilio-account-sid:latest,TWILIO_AUTH_TOKEN=twilio-auth-token:${TWILIO_AUTH_TOKEN_SECRET_VERSION},TWILIO_API_KEY_SID=twilio-api-key-sid:latest,TWILIO_API_KEY_SECRET=twilio-api-key-secret:latest"
+  --set-env-vars "$TELEPHONY_ENV" \
+  --set-secrets "$TELEPHONY_SECRETS"
 
-echo "==> Cloud Scheduler (every minute)"
+echo "==> Cloud Scheduler (stays paused)"
+# An existing job gets the current settings while it is paused; a missing one is not created here (see the header).
 JOB_FLAGS=(--location "$REGION" --schedule "* * * * *" --time-zone Etc/UTC --uri "${URL}/tasks/dispatch"
   --http-method POST --oidc-service-account-email "$INVOKER_SA" --oidc-token-audience "$URL" --attempt-deadline 60s)
-if gcloud scheduler jobs describe "$JOB" --location "$REGION" >/dev/null 2>&1; then
-  gcloud scheduler jobs update http "$JOB" "${JOB_FLAGS[@]}" >/dev/null
+if [[ -n "$(dispatch_state "$PROJECT_ID" "$REGION")" ]]; then
+  gcloud scheduler jobs update http "$DISPATCH_JOB" "${JOB_FLAGS[@]}" >/dev/null
+  pause_dispatch "$PROJECT_ID" "$REGION" || exit 1
+  echo "Cloud Scheduler job ${DISPATCH_JOB} is PAUSED."
 else
-  gcloud scheduler jobs create http "$JOB" "${JOB_FLAGS[@]}"
+  echo "Cloud Scheduler job ${DISPATCH_JOB} does not exist and was not created."
 fi
 
 echo "==> Health check"
-curl -fsS "${URL}/health" && echo
+curl -fsS "${URL}/health" || {
+  echo "The telephony health check failed." >&2
+  exit 1
+}
+echo
 echo "Deployed: ${URL}"
+echo "Dispatch stays paused. Scheduled calls are enabled only by infra/enable-dispatch.sh, after Gate B and an owner-confirmed Gate C."

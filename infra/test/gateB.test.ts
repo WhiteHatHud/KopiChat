@@ -100,6 +100,106 @@ describe('Gate B read-back (B1 to B4)', () => {
     });
   });
 
+  describe('the secondary token entry', () => {
+    it('fails when no secondary token is expected and a PLAINTEXT TWILIO_AUTH_TOKEN_NEXT value is present', () => {
+      const g = patchEnv(goodGateway(), 'TWILIO_AUTH_TOKEN_NEXT', 'plaintext-not-a-secret');
+      const r = run({ gateway: g });
+      expect(status(r, 'B1')).toBe('fail');
+      expect(formatGateB(r)).not.toContain('plaintext-not-a-secret');
+    });
+
+    it('fails when no secondary token is expected and an empty TWILIO_AUTH_TOKEN_NEXT entry is present', () => {
+      const g = patchEnv(goodGateway(), 'TWILIO_AUTH_TOKEN_NEXT', '');
+      expect(status(run({ gateway: g }), 'B1')).toBe('fail');
+    });
+
+    it('fails when a secondary token is expected but the entry is plaintext, not a secret reference', () => {
+      const g = patchEnv(goodGateway(), 'TWILIO_AUTH_TOKEN_NEXT', 'plaintext-not-a-secret');
+      expect(status(run({ gateway: g, expected: { ...expected, nextVersion: '4' } }), 'B1')).toBe('fail');
+    });
+
+    it('fails when the primary token is a plaintext value', () => {
+      const g = patchEnv(dropEnv(goodGateway(), 'TWILIO_AUTH_TOKEN'), 'TWILIO_AUTH_TOKEN', 'plaintext-not-a-secret');
+      expect(status(run({ gateway: g }), 'B1')).toBe('fail');
+    });
+
+    it('fails on a duplicated token entry', () => {
+      const g = patchSecret(goodGateway(), 'TWILIO_AUTH_TOKEN', ['twilio-auth-token', '3']);
+      envList(g).push({ name: 'TWILIO_AUTH_TOKEN', valueFrom: { secretKeyRef: { name: 'twilio-auth-token', key: '2' } } });
+      expect(status(run({ gateway: g }), 'B1')).toBe('fail');
+    });
+  });
+
+  describe('a URL inventory that cannot be read is unconfirmed, never a pass', () => {
+    const annotation = 'run.googleapis.com/urls';
+    const breakers: Array<[string, (g: Obj) => void]> = [
+      ['an annotation that is not JSON', (g) => (g.metadata.annotations[annotation] = '{not json')],
+      ['an annotation that is JSON but not a list', (g) => (g.metadata.annotations[annotation] = JSON.stringify({ a: 1 }))],
+      ['a list with a non-string entry', (g) => (g.metadata.annotations[annotation] = JSON.stringify([`https://${HOST}`, 7]))],
+      ['an empty list', (g) => (g.metadata.annotations[annotation] = '[]')],
+      ['an annotation that is not a string', (g) => (g.metadata.annotations[annotation] = [`https://${HOST}`])],
+      ['no annotation', (g) => delete g.metadata.annotations[annotation]],
+      ['no annotations at all', (g) => delete g.metadata.annotations],
+      ['no metadata', (g) => delete g.metadata],
+    ];
+    it.each(breakers)('gateway with %s: B2 and B3 are unconfirmed and the gate is not ok', (_n, patch) => {
+      const g = goodGateway();
+      patch(g);
+      const r = run({ gateway: g });
+      expect(status(r, 'B2')).toBe('unconfirmed');
+      expect(status(r, 'B3')).toBe('unconfirmed');
+      expect(r.ok).toBe(false);
+    });
+
+    it('telephony with an unreadable inventory: B3 is unconfirmed and the gate is not ok', () => {
+      const t = goodTelephony();
+      t.metadata.annotations[annotation] = 'nope';
+      const r = run({ telephony: t });
+      expect(status(r, 'B3')).toBe('unconfirmed');
+      expect(r.ok).toBe(false);
+    });
+
+    it('a failing check still wins over an unconfirmed one', () => {
+      const g = goodGateway();
+      g.metadata.annotations[annotation] = 'nope';
+      const r = run({ gateway: g, telephony: patchEnv(goodTelephony(), 'VOICE_STREAM_URL', `${URL_}/`) });
+      expect(status(r, 'B2')).toBe('fail');
+    });
+  });
+
+  describe('gateway side only (read before telephony is attached)', () => {
+    const gw = { ...expected, gatewayOnly: true };
+    const only = (gateway: Obj, e = gw) => evaluateGateB({ gateway, expected: e });
+    it('passes the approved gateway without any telephony document, and says it is partial', () => {
+      const r = only(goodGateway());
+      expect(r.ok).toBe(true);
+      expect(r.checks.map((c: Obj) => c.id)).toEqual(['B1', 'B2', 'B3', 'B4']);
+      expect(status(r, 'B4')).toBe('skipped');
+      expect(formatGateB(r)).toMatch(/GATE B \(gateway side\) pass/);
+    });
+    it.each([
+      ['mode', patchEnv(goodGateway(), 'STREAM_SIGNATURE_MODE', 'off')],
+      ['forms', patchEnv(goodGateway(), 'STREAM_SIGNATURE_FORMS', 'wss')],
+      ['forced drop', patchEnv(goodGateway(), 'FORCE_LIVE_DROP', 'resident:30')],
+      ['token pin', patchSecret(goodGateway(), 'TWILIO_AUTH_TOKEN', ['twilio-auth-token', '9'])],
+      ['plaintext next', patchEnv(goodGateway(), 'TWILIO_AUTH_TOKEN_NEXT', 'x')],
+      ['host not a service url', patchEnv(goodGateway(), 'PUBLIC_STREAM_URL', 'wss://elsewhere.example/twilio/stream')],
+    ])('fails on %s', (_n, g) => {
+      const r = only(g);
+      expect(r.ok).toBe(false);
+      expect(formatGateB(r)).toMatch(/GATE B \(gateway side\) fail/);
+    });
+    it('an unreadable inventory is unconfirmed here too', () => {
+      const g = goodGateway();
+      g.metadata.annotations['run.googleapis.com/urls'] = 'x';
+      expect(only(g).ok).toBe(false);
+    });
+    it('does not turn a missing telephony document into a pass of the full gate', () => {
+      const r = evaluateGateB({ gateway: goodGateway(), telephony: undefined as any, expected });
+      expect(r.ok).toBe(false);
+    });
+  });
+
   describe('B2', () => {
     it('fails when the gateway URL host is not one of the service URLs', () => {
       const g = patchEnv(goodGateway(), 'PUBLIC_STREAM_URL', 'wss://elsewhere.example/twilio/stream');

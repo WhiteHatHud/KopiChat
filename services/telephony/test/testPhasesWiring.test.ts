@@ -7,9 +7,9 @@ import { phase1ClientDialArgs, phase1MinimalDialArgs, phase2DialArgs, phase3Dial
 // Phase 3F, plan 8.2 items 6 and 7. The scripts build their dial arguments with these functions and
 // hand them to the guarded entry points, so a test that builds the arguments the same way and calls the
 // same entry point exercises the code the scripts run. Every provider here is a mock; no script is run.
-const ALLOWED = '+6591234567';
-const OTHER = '+6598765432';
-const FROM = '+6561234567';
+const ALLOWED = '+6500000001';
+const OTHER = '+6500000002';
+const FROM = '+6500000003';
 const DEMO_URL = 'https://demo.twilio.com/docs/voice.xml';
 
 function cfg(over: Record<string, unknown> = {}) {

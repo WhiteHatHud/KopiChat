@@ -1,8 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readGatewayConfig } from '../../services/voice-gateway/src/config.js';
 import { REPO, envObject, flagValue, isMutating, makeSandbox, type Call } from './stubs.js';
+const resolveScript = (p: string) => resolve(REPO, p);
+
 
 // Nothing here reaches gcloud, curl or any service: the scripts run under `env -i` with stub executables first on PATH.
 
@@ -66,7 +68,7 @@ describe('deploy-voice-gateway.sh: Gate A runs before any change', () => {
 });
 
 describe('Gate A reads name the project explicitly (before `config set project` the active project is the owner\'s)', () => {
-  const EXTRA: Record<string, Record<string, string>> = { [GATEWAY]: { ...BASE, TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION: '4' }, [TELEPHONY]: { PROJECT_ID: BASE.PROJECT_ID, TWILIO_VOICE_FROM: BASE.TWILIO_VOICE_FROM, TWILIO_AUTH_TOKEN_SECRET_VERSION: '3' } };
+  const EXTRA: Record<string, Record<string, string>> = { [GATEWAY]: { ...BASE, TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION: '4' }, [TELEPHONY]: { PROJECT_ID: BASE.PROJECT_ID, TWILIO_VOICE_FROM: BASE.TWILIO_VOICE_FROM, TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: BASE.STREAM_SIGNATURE_FORMS } };
   it.each([GATEWAY, TELEPHONY])('%s: every gcloud call before config set project carries --project or the project id', (script) => {
     const sb = makeSandbox();
     expect(sb.run(script, EXTRA[script]!).status).toBe(0);
@@ -202,7 +204,7 @@ describe('deploy-voice-gateway.sh: a valid configuration', () => {
 });
 
 describe('deploy-telephony.sh', () => {
-  const TBASE = { PROJECT_ID: 'demo-project', TWILIO_VOICE_FROM: '+6500000000', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3' };
+  const TBASE = { PROJECT_ID: 'demo-project', TWILIO_VOICE_FROM: '+6500000000', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: 'wss+wss_slash' };
 
   it.each([
     ['no token version', { TWILIO_AUTH_TOKEN_SECRET_VERSION: undefined }, /TWILIO_AUTH_TOKEN_SECRET_VERSION/],
@@ -275,10 +277,307 @@ describe('both scripts agree (A3)', () => {
     const a = makeSandbox();
     expect(a.run(GATEWAY, BASE).status).toBe(0);
     const b = makeSandbox();
-    expect(b.run(TELEPHONY, { PROJECT_ID: BASE.PROJECT_ID, TWILIO_VOICE_FROM: BASE.TWILIO_VOICE_FROM, TWILIO_AUTH_TOKEN_SECRET_VERSION: '3' }).status).toBe(0);
+    expect(b.run(TELEPHONY, { PROJECT_ID: BASE.PROJECT_ID, TWILIO_VOICE_FROM: BASE.TWILIO_VOICE_FROM, TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: BASE.STREAM_SIGNATURE_FORMS }).status).toBe(0);
     const g = envObject(flagValue(deployCall(a.gcloudCalls(), 'kopichat-voice-gateway')!.argv, '--set-env-vars')!).PUBLIC_STREAM_URL;
     const t = envObject(flagValue(deployCall(b.gcloudCalls(), 'kopichat-telephony')!.argv, '--set-env-vars')!).VOICE_STREAM_URL;
     expect(g).toBeDefined();
     expect(t).toBe(g);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Review round 1.
+
+/** Every call that changes anything except pointing the local gcloud at the project. */
+const changes = (calls: Call[]) => calls.filter((c) => isMutating(c) && !(c.argv[0] === 'config' && c.argv[1] === 'set'));
+const idx = (calls: Call[], pred: (c: Call) => boolean) => calls.findIndex(pred);
+const isScheduler = (verb: string) => (c: Call) => c.argv[0] === 'scheduler' && c.argv[1] === 'jobs' && (verb === '*' || c.argv.includes(verb) || c.argv[2] === verb);
+const schedulerVerbs = (calls: Call[]) => calls.filter(isScheduler('*')).map((c) => `${c.argv[2]}`);
+const isGatewayReadBack = (c: Call) => c.argv.join(' ').startsWith('run services describe kopichat-voice-gateway') && c.argv.includes('--format=json');
+const isTelephonyReadBack = (c: Call) => c.argv.join(' ').startsWith('run services describe kopichat-telephony') && c.argv.includes('--format=json');
+
+describe('deploy-voice-gateway.sh: nothing reaches the call path before the gateway is verified', () => {
+  it('a failed health check is fatal: no read-back, no telephony change, no scheduler call, exit non-zero', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GATEWAY, { ...BASE, STUB_HEALTH_FAIL: '1' });
+    expect(r.status).not.toBe(0);
+    const calls = sb.gcloudCalls();
+    expect(deployCall(calls, 'kopichat-voice-gateway')).toBeDefined();
+    expect(telephonyUpdate(calls)).toBeUndefined();
+    expect(calls.filter(isScheduler('*'))).toEqual([]);
+    expect(calls.filter((c) => isGatewayReadBack(c) || isTelephonyReadBack(c))).toEqual([]);
+    expect(r.stdout + r.stderr).not.toMatch(/Deployed:/);
+  });
+
+  it('reads the new gateway revision back, with dispatch confirmed paused, BEFORE telephony is attached', () => {
+    const sb = makeSandbox();
+    expect(sb.run(GATEWAY, BASE).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const deploy = idx(calls, (c) => c.argv[0] === 'run' && c.argv[1] === 'deploy');
+    const pause = idx(calls, isScheduler('pause'));
+    const readBack = idx(calls, isGatewayReadBack);
+    const attach = idx(calls, (c) => c.argv[0] === 'run' && c.argv[2] === 'update' && c.argv[3] === 'kopichat-telephony');
+    expect(deploy).toBeGreaterThanOrEqual(0);
+    expect(pause).toBeGreaterThan(deploy);
+    expect(readBack).toBeGreaterThan(deploy);
+    expect(attach).toBeGreaterThan(readBack);
+    expect(attach).toBeGreaterThan(pause);
+    // the pause was confirmed by a read of the job state before the attach
+    expect(calls.slice(pause, attach).some((c) => isScheduler('describe')(c) && c.argv.includes('value(state)'))).toBe(true);
+  });
+
+  it.each([
+    ['mode off', { mode: 'off' }],
+    ['other forms', { forms: 'wss' }],
+    ['a plaintext NEXT token', { gatewayEnv: { TWILIO_AUTH_TOKEN_NEXT: 'plaintext' } }],
+    ['FORCE_LIVE_DROP present', { gatewayEnv: { FORCE_LIVE_DROP: 'resident:30' } }],
+    ['another token pin', { tokenVersion: '9' }],
+  ])('a gateway read-back that shows %s stops before any telephony change', (_n, over) => {
+    const sb = makeSandbox();
+    sb.describe(over);
+    const r = sb.run(GATEWAY, BASE);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/Gate B/);
+    expect(telephonyUpdate(sb.gcloudCalls())).toBeUndefined();
+  });
+
+  it('does not take a failed scheduler read for "no job": it stops before the attach', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GATEWAY, { ...BASE, STUB_SCHEDULER_UNREADABLE: '1' });
+    expect(r.status).not.toBe(0);
+    expect(telephonyUpdate(sb.gcloudCalls())).toBeUndefined();
+  });
+
+  it('stops before the attach when the scheduler job cannot be confirmed paused', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GATEWAY, { ...BASE, STUB_JOB_STATE: 'ENABLED' });
+    expect(r.status).not.toBe(0);
+    expect(telephonyUpdate(sb.gcloudCalls())).toBeUndefined();
+  });
+
+  it('completes the cross-service Gate B after the attach, while dispatch stays paused, and says so', () => {
+    const sb = makeSandbox();
+    const r = sb.run(GATEWAY, BASE);
+    expect(r.status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const attach = idx(calls, (c) => c.argv[0] === 'run' && c.argv[2] === 'update' && c.argv[3] === 'kopichat-telephony');
+    expect(calls.slice(attach).some(isGatewayReadBack)).toBe(true);
+    expect(calls.slice(attach).some(isTelephonyReadBack)).toBe(true);
+    expect(r.stdout).toMatch(/GATE B pass/);
+    expect(r.stdout).toMatch(/paused/i);
+    expect(r.stdout).toMatch(/infra\/enable-dispatch\.sh/);
+    expect(r.stdout).toMatch(/Gate C/);
+  });
+
+  it('a cross-service Gate B failure after the attach fails the deploy and tells the operator dispatch is still paused', () => {
+    const sb = makeSandbox();
+    sb.describe({ voiceUrl: null }); // telephony does not carry the URL as read back
+    const r = sb.run(GATEWAY, BASE);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/GATE B fail/);
+    expect(r.stdout + r.stderr).toMatch(/paused/i);
+    expect(schedulerVerbs(sb.gcloudCalls())).not.toContain('resume');
+  });
+
+  it('never enables the scheduler: no resume, no create, and nothing but describe and pause', () => {
+    const sb = makeSandbox();
+    expect(sb.run(GATEWAY, BASE).status).toBe(0);
+    expect(new Set(schedulerVerbs(sb.gcloudCalls()))).toEqual(new Set(['describe', 'pause']));
+  });
+});
+
+describe('deploy-telephony.sh: dispatch is never left enabled', () => {
+  const TB = { PROJECT_ID: 'demo-project', TWILIO_VOICE_FROM: '+6500000000', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: 'wss+wss_slash' };
+
+  it('pauses an existing job before the new revision rolls out and updates it only while paused', () => {
+    const sb = makeSandbox();
+    expect(sb.run(TELEPHONY, TB).status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const pause = idx(calls, isScheduler('pause'));
+    const deploy = idx(calls, (c) => c.argv[0] === 'run' && c.argv[1] === 'deploy');
+    const update = idx(calls, (c) => c.argv[0] === 'scheduler' && c.argv[2] === 'update');
+    expect(pause).toBeGreaterThanOrEqual(0);
+    expect(pause).toBeLessThan(deploy);
+    expect(update).toBeGreaterThan(pause);
+    expect(schedulerVerbs(calls)).not.toContain('resume');
+    expect(schedulerVerbs(calls)).not.toContain('create');
+  });
+
+  it('does not create the job on a fresh install (a created job is enabled)', () => {
+    const sb = makeSandbox();
+    const r = sb.run(TELEPHONY, { ...TB, STUB_NO_JOB: '1' });
+    expect(r.status).toBe(0);
+    expect(schedulerVerbs(sb.gcloudCalls())).not.toContain('create');
+    expect(r.stdout).toMatch(/infra\/enable-dispatch\.sh/);
+  });
+
+  it('fails when the job cannot be confirmed paused', () => {
+    const sb = makeSandbox();
+    expect(sb.run(TELEPHONY, { ...TB, STUB_JOB_STATE: 'ENABLED' }).status).not.toBe(0);
+  });
+
+  it('a failed health check is fatal', () => {
+    const sb = makeSandbox();
+    const r = sb.run(TELEPHONY, { ...TB, STUB_HEALTH_FAIL: '1' });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).not.toMatch(/Deployed:/);
+  });
+
+  it('refuses to attach an existing gateway it cannot read back: no change at all', () => {
+    const sb = makeSandbox();
+    sb.describe({ mode: 'off' });
+    const r = sb.run(TELEPHONY, TB);
+    expect(r.status).not.toBe(0);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('needs STREAM_SIGNATURE_FORMS to read an existing gateway back, and refuses without it before any change', () => {
+    const sb = makeSandbox();
+    const r = sb.run(TELEPHONY, { ...TB, STREAM_SIGNATURE_FORMS: undefined });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/STREAM_SIGNATURE_FORMS/);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('needs no forms while there is no gateway', () => {
+    const sb = makeSandbox();
+    expect(sb.run(TELEPHONY, { ...TB, STREAM_SIGNATURE_FORMS: undefined, STUB_NO_GATEWAY: '1' }).status).toBe(0);
+  });
+});
+
+describe('the deploy scripts never enable dispatch (source scan)', () => {
+  // The notifier and analyzer scripts own their own sweep jobs (outbox, retention purge); they do not place calls.
+  it.each(['infra/deploy-voice-gateway.sh', 'infra/deploy-telephony.sh', 'infra/deploy-code.sh', 'infra/deploy-api.sh'])(
+    '%s has no scheduler resume or create',
+    (script) => {
+      const text = readFileSync(join(REPO, script), 'utf8');
+      expect(text).not.toMatch(/scheduler\s+jobs\s+(resume|create)/);
+    },
+  );
+});
+
+describe('infra/enable-dispatch.sh: the separate, confirmed step', () => {
+  const EBASE = { PROJECT_ID: 'demo-project', STREAM_SIGNATURE_FORMS: 'wss+wss_slash', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3' };
+  const CONFIRM = { GATE_C_CONFIRMED: 'gate-c-passed-owner-approved' };
+  const ENABLE = 'infra/enable-dispatch.sh';
+
+  it.each([
+    ['no confirmation', {}],
+    ['an empty confirmation', { GATE_C_CONFIRMED: '' }],
+    ['a casual confirmation', { GATE_C_CONFIRMED: '1' }],
+    ['yes', { GATE_C_CONFIRMED: 'yes' }],
+  ])('refuses with %s, before any gcloud call', (_n, over) => {
+    const sb = makeSandbox();
+    const r = sb.run(ENABLE, { ...EBASE, ...over });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/Gate C/);
+    expect(r.stderr).toMatch(/owner approval/i);
+    expect(sb.gcloudCalls()).toEqual([]);
+  });
+
+  it('reads Gate B back first, then resumes the existing job, and only that', () => {
+    const sb = makeSandbox();
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM });
+    expect(r.status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const resume = idx(calls, isScheduler('resume'));
+    expect(resume).toBeGreaterThan(idx(calls, isGatewayReadBack));
+    expect(resume).toBeGreaterThan(idx(calls, isTelephonyReadBack));
+    expect(changes(calls).map((c) => c.argv.slice(0, 3).join(' '))).toEqual(['scheduler jobs resume']);
+  });
+
+  it('creates the job, enabled, when it does not exist yet', () => {
+    const sb = makeSandbox();
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM, STUB_NO_JOB: '1' });
+    expect(r.status).toBe(0);
+    const calls = sb.gcloudCalls();
+    expect(changes(calls).map((c) => c.argv.slice(0, 4).join(' '))).toEqual(['scheduler jobs create http']);
+    const create = calls.find(isScheduler('create'))!;
+    expect(flagValue(create.argv, '--uri')).toBe(`https://kopichat-telephony-${PN}.asia-southeast1.run.app/tasks/dispatch`);
+    expect(flagValue(create.argv, '--schedule')).toBe('* * * * *');
+  });
+
+  it('does nothing when Gate B does not pass', () => {
+    const sb = makeSandbox();
+    sb.describe({ voiceUrl: null });
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM });
+    expect(r.status).not.toBe(0);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('does nothing when the Gate B inputs are missing', () => {
+    const sb = makeSandbox();
+    const r = sb.run(ENABLE, { ...CONFIRM, PROJECT_ID: 'demo-project' });
+    expect(r.status).not.toBe(0);
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+});
+
+describe('infra/deploy-code.sh: the voice gateway goes through Gate A, not around it', () => {
+  const CODE = 'infra/deploy-code.sh';
+  it.each([['voice-gateway'], ['analyzer', 'voice-gateway'], ['voice-gateway', 'web']])('rejects %j before any call', (...targets) => {
+    const sb = makeSandbox();
+    const r2 = sb.exec([resolveScript(CODE), ...targets], { PROJECT_ID: 'demo-project', LOGS: join(sb.dir, 'logs') });
+    expect(r2.status).not.toBe(0);
+    expect(r2.stderr).toMatch(/infra\/deploy-voice-gateway\.sh/);
+    expect(sb.gcloudCalls().filter(isMutating)).toEqual([]);
+    expect(sb.curlCalls()).toEqual([]);
+  });
+
+  it('documents the removal in its usage line', () => {
+    const text = readFileSync(join(REPO, CODE), 'utf8');
+    expect(text).not.toMatch(/targets: .*voice-gateway/);
+  });
+});
+
+describe('rendered environment: an injected value is refused before any change', () => {
+  const evil = 'x,FORCE_LIVE_DROP=resident:30';
+  it.each([
+    ['GEMINI_MODEL', { GEMINI_MODEL: evil }],
+    ['GEMINI_LOCATION', { GEMINI_LOCATION: evil }],
+    ['RECORDINGS_BUCKET', { RECORDINGS_BUCKET: evil }],
+    ['APP_BASE_URL', { APP_BASE_URL: evil }],
+    ['GATEWAY_COOLDOWN_SEC', { GATEWAY_COOLDOWN_SEC: evil }],
+    ['GATEWAY_TRANSIENT_FAILURES', { GATEWAY_TRANSIENT_FAILURES: evil }],
+    ['LIVE_SILENCE_MS', { LIVE_SILENCE_MS: evil }],
+    ['SILENCE_PROMPT_INTERVALS_SEC', { SILENCE_PROMPT_INTERVALS_SEC: evil }],
+  ])('gateway: %s', (name, over) => {
+    const sb = makeSandbox();
+    const r = sb.run(GATEWAY, { ...BASE, ...over });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(name);
+    expect(r.stderr).not.toContain('resident:30');
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it.each([
+    ['GATEWAY_COOLDOWN_SEC', { GATEWAY_COOLDOWN_SEC: evil }],
+    ['GATEWAY_TRANSIENT_FAILURES', { GATEWAY_TRANSIENT_FAILURES: evil }],
+    ['TWILIO_VOICE_FROM', { TWILIO_VOICE_FROM: '+6500000000,FORCE_LIVE_DROP=resident:30' }],
+  ])('telephony: %s', (name, over) => {
+    const sb = makeSandbox();
+    const r = sb.run(TELEPHONY, { PROJECT_ID: 'demo-project', TWILIO_VOICE_FROM: '+6500000000', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: 'wss+wss_slash', ...over });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(name);
+    expect(r.stderr).not.toContain('resident:30');
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('telephony: a hostile value already deployed on the service is refused by the rendered-string check too', () => {
+    const sb = makeSandbox();
+    sb.describe({ telephonyVoiceFrom: '+6500000000,FORCE_LIVE_DROP=resident:30' });
+    const r = sb.run(TELEPHONY, { PROJECT_ID: 'demo-project', TWILIO_AUTH_TOKEN_SECRET_VERSION: '3', STREAM_SIGNATURE_FORMS: 'wss+wss_slash' });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).not.toContain('resident:30');
+    expect(changes(sb.gcloudCalls())).toEqual([]);
+  });
+
+  it('what is sent to gcloud is exactly the validated string, with no FORCE_LIVE_DROP and no unexpected key', () => {
+    const sb = makeSandbox();
+    expect(sb.run(GATEWAY, { ...BASE, GATEWAY_COOLDOWN_SEC: '30', LIVE_SILENCE_MS: '800' }).status).toBe(0);
+    const env = envObject(flagValue(deployCall(sb.gcloudCalls(), 'kopichat-voice-gateway')!.argv, '--set-env-vars')!);
+    expect(env).not.toHaveProperty('FORCE_LIVE_DROP');
+    expect(env.GATEWAY_COOLDOWN_SEC).toBe('30');
+    expect(env.LIVE_SILENCE_MS).toBe('800');
   });
 });

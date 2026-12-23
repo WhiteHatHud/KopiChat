@@ -42,7 +42,7 @@ cp test-phases/phase1.env.example test-phases/.env.local
 Open `test-phases/.env.local` and fill in your Twilio values, `TEST_CALL_TO` and `TEST_DESTINATION_ALLOWLIST` (see below).
 
 #### Destination allowlist (all three phases)
-Every dial in phases 1, 2 and 3 goes through a destination guard (`test-phases/lib/dial.mjs`, `destinationGuard.mjs`). The call is **refused before any request is sent** unless `TEST_CALL_TO` is listed in `TEST_DESTINATION_ALLOWLIST`: a comma-separated list of E.164 numbers in the same gitignored env file, for example `TEST_DESTINATION_ALLOWLIST=+6591234567,+6598765432` (synthetic examples; use your own registered test phones). A missing, empty or malformed list refuses too: there is no default.
+Every dial in phases 1, 2 and 3 goes through a destination guard (`test-phases/lib/dial.mjs`, `destinationGuard.mjs`). The call is **refused before any request is sent** unless `TEST_CALL_TO` is listed in `TEST_DESTINATION_ALLOWLIST`: a comma-separated list of E.164 numbers in the same gitignored env file, for example `TEST_DESTINATION_ALLOWLIST=+65XXXXXXXX,+65YYYYYYYY` (non-dialable placeholders: the guard refuses them until you replace them with your own registered test phones). A missing, empty or malformed list refuses too: there is no default.
 
 This list is **self-attested**. It catches a typo, a stale or copied number; it does not read the registered destinations in Firestore and does not prove consent. Registration and consent still need your own verification (provider verification plan G3, G4; ADR 0005). The guard is tested with mocked providers in `services/telephony/test/testPhasesDestination.test.ts` and `testPhasesWiring.test.ts`; those tests never run a phase script.
 

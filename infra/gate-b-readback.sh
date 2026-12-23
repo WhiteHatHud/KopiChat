@@ -4,7 +4,8 @@
 # pass or fail and fixed reason codes: never a value from either document (telephony's environment
 # holds a phone number). The describe output goes to a mode-700 temporary directory that is removed on exit.
 #
-# NOT RUN BY ANYTHING IN THE REPOSITORY. Run it by hand after an approved deploy, before any call.
+# Called by deploy-voice-gateway.sh (after telephony is attached) and enable-dispatch.sh, or run by hand after an
+# approved deploy, before any call. Nothing in the repository runs it unprompted.
 #
 #   PROJECT_ID=... STREAM_SIGNATURE_FORMS=wss+wss_slash TWILIO_AUTH_TOKEN_SECRET_VERSION=3 \
 #     [TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION=4] [GATE_B_DRILL=1 [CALL_QUEUE=outbound-calls]] \

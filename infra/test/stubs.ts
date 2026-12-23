@@ -1,9 +1,30 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { writeDescribeDir, type DescribeOptions } from './fixtures.js';
 
 export const REPO = resolve(import.meta.dirname, '../..');
+
+/**
+ * The only host programs a deploy script may reach, each linked by name into a directory of its own.
+ * The scripts run with PATH = stub directory + this directory, so a command that is not listed is
+ * "command not found" instead of resolving to a real binary (a real `gcloud` or `curl` included).
+ */
+export const HOST_UTILITIES = ['bash', 'env', 'cat', 'sed', 'head', 'tail', 'dirname', 'date', 'mktemp', 'chmod', 'rm', 'mkdir'] as const;
+
+function findOnHostPath(name: string): string {
+  for (const d of (process.env.PATH ?? '').split(':')) {
+    const candidate = join(d, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      /* next */
+    }
+  }
+  throw new Error(`host utility ${name} not found`);
+}
 
 export interface Call {
   argv: string[];
@@ -16,6 +37,10 @@ args=" $* "
 case "$args" in
   *" projects describe "*) [[ -n "\${STUB_FAIL_PROJECT:-}" ]] && exit 1; printf '%s' "\${STUB_PROJECT_NUMBER:-123456789012}"; exit 0 ;;
   *" secrets versions describe "*) [[ -n "\${STUB_FAIL_SECRET:-}" ]] && exit 1; exit 0 ;;
+  *" scheduler jobs describe "*|*" scheduler jobs list "*) [[ -n "\${STUB_SCHEDULER_UNREADABLE:-}" ]] && exit 1 ;;&
+  *" scheduler jobs list "*) [[ -z "\${STUB_NO_JOB:-}" ]] && printf 'projects/p/locations/l/jobs/kopichat-dispatch\\n'; exit 0 ;;
+  *" scheduler jobs describe "*"value(state)"*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; printf '%s' "\${STUB_JOB_STATE:-PAUSED}"; exit 0 ;;
+  *" scheduler jobs describe "*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; exit 0 ;;
   *" run services describe "*"--format=json"*)
     if [[ -n "\${STUB_JSON_DIR:-}" ]]; then
       svc="$(printf '%s\\n' "$@" | sed -n '/^kopichat-/p' | head -1)"; cat "$STUB_JSON_DIR/$svc.json"; exit 0
@@ -36,6 +61,7 @@ stdin=""
 if [[ ! -t 0 ]]; then stdin="$(cat)"; fi
 printf '%s\\t' "$@" >> "$STUB_LOG.curl"; printf '\\n' >> "$STUB_LOG.curl"
 printf '%s\\n---\\n' "$stdin" >> "$STUB_LOG.curl.stdin"
+if [[ -n "\${STUB_HEALTH_FAIL:-}" && "$*" == */health* ]]; then exit 22; fi
 printf '{"ok":true}'
 exit 0
 `;
@@ -53,13 +79,20 @@ export function makeSandbox() {
     chmodSync(join(bin, name), 0o755);
   }
   symlinkSync(process.execPath, join(bin, 'node'));
+  const util = join(dir, 'util');
+  mkdirSync(util);
+  for (const name of HOST_UTILITIES) symlinkSync(findOnHostPath(name), join(util, name));
   const log = join(dir, 'gcloud.log');
   writeFileSync(log, '');
-  const path = `${bin}:/usr/bin:/bin`;
+  // The default read-back documents: the deployment the scripts are told to make. A test that deploys something
+  // else (other forms, a NEXT token, another region) or wants a bad read-back rewrites them with `describe()`.
+  let describeDir = writeDescribeDir(dir);
+  let customDescribe = false;
+  const path = `${bin}:${util}`;
 
   /** Run a command in a scrubbed environment. */
   function exec(command: string[], env: Record<string, string | undefined>, input?: string) {
-    const clean = Object.entries({ PATH: path, STUB_LOG: log, ...env })
+    const clean = Object.entries({ PATH: path, STUB_LOG: log, STUB_JSON_DIR: describeDir, ...env })
       .filter(([, v]) => v !== undefined)
       .map(([k, v]) => `${k}=${v}`);
     return spawnSync('env', ['-i', ...clean, ...command], {
@@ -78,7 +111,25 @@ export function makeSandbox() {
 
   return {
     dir,
-    run: (script: string, env: Record<string, string | undefined>, input?: string) => exec([resolve(REPO, script)], env, input),
+    path,
+    /** Replace what the gcloud stub reads back for `run services describe ... --format=json`. */
+    describe: (o: DescribeOptions = {}, extra: { queue?: object } = {}) => {
+      customDescribe = true;
+      describeDir = writeDescribeDir(dir, o, extra);
+      return describeDir;
+    },
+    run: (script: string, env: Record<string, string | undefined>, input?: string) => {
+      // Unless the test chose what is read back, the read-back is the deployment `env` asks for.
+      if (!customDescribe) {
+        describeDir = writeDescribeDir(dir, {
+          ...(env.GATEWAY_REGION ? { region: env.GATEWAY_REGION } : {}),
+          ...(env.STREAM_SIGNATURE_FORMS ? { forms: env.STREAM_SIGNATURE_FORMS } : {}),
+          ...(env.TWILIO_AUTH_TOKEN_SECRET_VERSION ? { tokenVersion: env.TWILIO_AUTH_TOKEN_SECRET_VERSION } : {}),
+          ...(env.TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION ? { nextVersion: env.TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION } : {}),
+        });
+      }
+      return exec([resolve(REPO, script)], env, input);
+    },
     exec,
     gcloudCalls: (): Call[] => parseLog(log),
     curlCalls: (): Call[] => parseLog(`${log}.curl`),
@@ -94,9 +145,28 @@ function parseLog(file: string): Call[] {
     .map((line) => ({ argv: line.split('\t').slice(0, -1) }));
 }
 
-/** Fail closed: anything that is not clearly a read is treated as a change, `config set` included. */
+/**
+ * The only gcloud invocations a script may make without changing anything, matched by their exact leading
+ * words. Matching is by prefix and not by "an argument equals describe": `run deploy describe` or
+ * `secrets versions access 3` are not reads. `secrets versions access` is deliberately absent (it returns a secret).
+ */
+export const READ_ONLY_PREFIXES: readonly (readonly string[])[] = [
+  ['projects', 'describe'],
+  ['run', 'services', 'describe'],
+  ['secrets', 'describe'],
+  ['secrets', 'versions', 'describe'],
+  ['tasks', 'queues', 'describe'],
+  ['scheduler', 'jobs', 'describe'],
+  ['scheduler', 'jobs', 'list'],
+  ['iam', 'service-accounts', 'describe'],
+  ['storage', 'buckets', 'describe'],
+  ['artifacts', 'repositories', 'describe'],
+  ['firestore', 'databases', 'describe'],
+];
+
+/** Fail closed: anything not on the read-only list is a change, `config set` included. */
 export function isMutating(call: Call): boolean {
-  return !call.argv.some((a) => a === 'describe' || a === 'list' || a === 'access');
+  return !READ_ONLY_PREFIXES.some((prefix) => prefix.every((word, i) => call.argv[i] === word));
 }
 
 export function flagValue(argv: string[], name: string): string | undefined {

@@ -33,3 +33,48 @@ twilio_number() {
   [[ -n "$value" ]] || { echo "Set $var to your Twilio number (E.164)" >&2; exit 1; }
   printf '%s' "$value"
 }
+
+# ---------------------------------------------------------------------------------------------
+# Dispatch gating (plan 3.7 Gate C, provider plan G7). Cloud Scheduler dispatch is the only thing that places
+# scheduled calls. The deploy scripts never turn it on: they pause it, and infra/enable-dispatch.sh is the one
+# separately invoked step that resumes it, after Gate B and an owner-confirmed Gate C.
+DISPATCH_JOB=kopichat-dispatch
+
+# Prints the job state (ENABLED, PAUSED, ...), or nothing when there is no such job. Fails when that cannot be told:
+# a read that fails for another reason must not be taken for "no job".
+dispatch_state() {
+  local project=$1 region=$2 listed
+  if gcloud scheduler jobs describe "$DISPATCH_JOB" --project "$project" --location "$region" --format 'value(state)' 2>/dev/null; then
+    return 0
+  fi
+  listed="$(gcloud scheduler jobs list --project "$project" --location "$region" --format 'value(name)')" || return 1
+  [[ "$listed" == *"/${DISPATCH_JOB}"* ]] && return 1
+  return 0
+}
+
+# Pauses the dispatch job if there is one and fails unless it reads back PAUSED. No job: nothing to pause.
+pause_dispatch() {
+  local project=$1 region=$2 state
+  state="$(dispatch_state "$project" "$region")" || { echo "Cannot tell whether Cloud Scheduler job ${DISPATCH_JOB} exists; not continuing." >&2; return 1; }
+  [[ -n "$state" ]] || return 0
+  gcloud scheduler jobs pause "$DISPATCH_JOB" --project "$project" --location "$region" >/dev/null || return 1
+  state="$(dispatch_state "$project" "$region")" || return 1
+  [[ "$state" == PAUSED ]] || { echo "Cloud Scheduler job ${DISPATCH_JOB} did not read back PAUSED; not continuing." >&2; return 1; }
+}
+
+# Gate B, gateway side (plan 3.7): reads the deployed gateway back and checks B1 to B3 for what can be read from it.
+# Read-only. Run before telephony is pointed at the gateway. Expects STREAM_SIGNATURE_FORMS and the token versions
+# in the environment. Prints check ids, statuses and reason codes only.
+gateway_readback() {
+  local project=$1 region=$2 tmp rc
+  tmp="$(mktemp -d)" || return 1
+  chmod 700 "$tmp"
+  if gcloud run services describe kopichat-voice-gateway --project "$project" --region "$region" --format=json >"$tmp/gateway.json"; then
+    rc=0
+    node infra/stream-config.mjs gate-b-gateway "$tmp/gateway.json" || rc=$?
+  else
+    rc=1
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}

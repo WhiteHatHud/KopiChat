@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Deploys the Voice Gateway (Twilio Media Streams <-> Gemini Live) and points telephony at it.
-# Run deploy-telephony.sh first. Safe to re-run.
+# Deploys the Voice Gateway (Twilio Media Streams <-> Gemini Live) and, once it has been read back and found
+# ready, points telephony at it. Run deploy-telephony.sh first. Safe to re-run.
+#
+# Order (plan 3.7): Gate A before anything changes; deploy; a FATAL health check; dispatch confirmed PAUSED;
+# Gate B read-back of the gateway; only then telephony's VOICE_STREAM_URL; then Gate B over both services. Cloud
+# Scheduler is never enabled here: it stays paused until Gate C (an owner-approved confirmation call) and the
+# separately invoked infra/enable-dispatch.sh.
 #
 # Usage:
 #   PROJECT_ID=my-project RECORDINGS_BUCKET=my-bucket \
@@ -13,7 +18,8 @@
 #   TWILIO_AUTH_TOKEN_SECRET_VERSION  pinned Secret Manager version of `twilio-auth-token`, never `latest`
 #   TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION (optional) pinned second version, for a rotation
 # PUBLIC_STREAM_URL is not an input: it comes from the same definition deploy-telephony.sh uses
-# (infra/streamDeploy.mjs). Gate A (plan 3.7) runs before the first gcloud call that changes anything.
+# (infra/streamDeploy.mjs). Gate A (plan 3.7) runs before the first gcloud call that changes anything, and every
+# --set-env-vars / --set-secrets string is rendered and validated as a whole (infra/stream-config.mjs render) before that.
 set -euo pipefail
 
 : "${PROJECT_ID:?Set PROJECT_ID to your Google Cloud project ID}"
@@ -44,25 +50,56 @@ GATEWAY_URL="${GATEWAY_URL%/twilio/stream}"
 TOKEN_SECRET=twilio-auth-token
 gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_SECRET_VERSION" --secret "$TOKEN_SECRET" --project "$PROJECT_ID" >/dev/null \
   || { echo "Secret ${TOKEN_SECRET} has no version ${TWILIO_AUTH_TOKEN_SECRET_VERSION}." >&2; exit 1; }
-TOKEN_SECRETS="TWILIO_AUTH_TOKEN=${TOKEN_SECRET}:${TWILIO_AUTH_TOKEN_SECRET_VERSION}"
 if [[ -n "${TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION:-}" ]]; then
   gcloud secrets versions describe "$TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION" --secret "$TOKEN_SECRET" --project "$PROJECT_ID" >/dev/null \
     || { echo "Secret ${TOKEN_SECRET} has no version ${TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION}." >&2; exit 1; }
-  TOKEN_SECRETS+=",TWILIO_AUTH_TOKEN_NEXT=${TOKEN_SECRET}:${TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION}"
 fi
 
-gcloud config set project "$PROJECT_ID" >/dev/null
+# Read-only lookups that feed the rendered environment, all naming the project (the active one is the owner's).
+TELEPHONY_URL="$(gcloud run services describe "$TELEPHONY" --project "$PROJECT_ID" --region "$TASKS_REGION" --format 'value(status.url)' 2>/dev/null || true)"
+[[ -n "$TELEPHONY_URL" ]] || { echo "Deploy ${TELEPHONY} first (infra/deploy-telephony.sh)." >&2; exit 1; }
+# Must equal the telephony PUBLIC_BASE_URL: it is the OIDC audience of the emergency tasks.
+TELEPHONY_URL="https://${TELEPHONY}-${PROJECT_NUMBER}.${TASKS_REGION}.run.app"
 # Where the case and dashboard links in emergency and no-response notifications point.
 APP_BASE_URL="${APP_BASE_URL:-$(web_origin)}"
+
+# The complete --set-env-vars / --set-secrets strings are built and validated in Node (no delimiter collision, no
+# duplicate or unexpected key, no FORCE_LIVE_DROP, nothing but the allowed variables) BEFORE anything is changed.
+# --set-env-vars replaces every variable, so the links to the other services are kept once those services exist.
+# FORCE_LIVE_DROP (the gateway's forced Live-socket drop test hook) is refused by Gate A: a deploy that serves signed
+# streams carries no test hook (plan 3.7 A1), and nothing set by hand survives this script either.
+# The breaker values are read from the environment inside the renderer: both services have to agree on the cooldown,
+# so they are passed through only when set and the shared default stays in one place (loadVoiceBreakerConfig).
+# The Gemini region and model are set explicitly rather than left to the code's defaults, so that which model is
+# being called in which region is answerable from `gcloud run services describe`.
+DERIVED=(
+  "GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
+  "GEMINI_LOCATION=${GEMINI_LOCATION:-$REGION}"
+  "GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-live}"
+  "RECORDINGS_BUCKET=${RECORDINGS_BUCKET}"
+  "TELEPHONY_BASE_URL=${TELEPHONY_URL}"
+  "TASKS_LOCATION=${TASKS_REGION}"
+  "EMERGENCY_QUEUE=${QUEUE}"
+  "TASKS_INVOKER_SA=${INVOKER_SA}"
+  "APP_BASE_URL=${APP_BASE_URL}"
+  "PUBLIC_STREAM_URL=${STREAM_URL}"
+)
+if gcloud run services describe kopichat-notifier --project "$PROJECT_ID" --region "$TASKS_REGION" >/dev/null 2>&1; then
+  DERIVED+=("NOTIFIER_BASE_URL=https://kopichat-notifier-${PROJECT_NUMBER}.${TASKS_REGION}.run.app" "NOTIFY_QUEUE=notifications")
+fi
+if gcloud run services describe kopichat-analyzer --project "$PROJECT_ID" --region "$TASKS_REGION" >/dev/null 2>&1; then
+  DERIVED+=("ANALYZER_BASE_URL=https://kopichat-analyzer-${PROJECT_NUMBER}.${TASKS_REGION}.run.app" "ANALYSIS_QUEUE=call-analysis")
+fi
+GATEWAY_ENV="$(node infra/stream-config.mjs render gateway-env "${DERIVED[@]}")"
+GATEWAY_SECRETS="$(node infra/stream-config.mjs render gateway-secrets)"
+ATTACH_ENV="$(node infra/stream-config.mjs render telephony-attach "$STREAM_URL")"
+
+gcloud config set project "$PROJECT_ID" >/dev/null
 
 echo "==> Enabling APIs"
 gcloud services enable aiplatform.googleapis.com storage.googleapis.com
 
 echo "==> Checking prerequisites"
-TELEPHONY_URL="$(gcloud run services describe "$TELEPHONY" --region "$TASKS_REGION" --format 'value(status.url)' 2>/dev/null || true)"
-[[ -n "$TELEPHONY_URL" ]] || { echo "Deploy ${TELEPHONY} first (infra/deploy-telephony.sh)." >&2; exit 1; }
-# Must equal the telephony PUBLIC_BASE_URL: it is the OIDC audience of the emergency tasks.
-TELEPHONY_URL="https://${TELEPHONY}-${PROJECT_NUMBER}.${TASKS_REGION}.run.app"
 gcloud storage buckets describe "gs://${RECORDINGS_BUCKET}" >/dev/null \
   || { echo "Bucket gs://${RECORDINGS_BUCKET} not found." >&2; exit 1; }
 
@@ -97,47 +134,47 @@ gcloud builds submit --config cloudbuild.yaml --service-account "projects/${PROJ
   --substitutions "_SERVICE=voice-gateway,_IMAGE=${IMAGE}" .
 
 echo "==> Deploying Cloud Run"
-# --set-env-vars replaces every variable, so keep the links to the other services once they exist.
-NOTIFY_ENV=""
-if gcloud run services describe kopichat-notifier --region "$TASKS_REGION" >/dev/null 2>&1; then
-  NOTIFY_ENV=",NOTIFIER_BASE_URL=https://kopichat-notifier-${PROJECT_NUMBER}.${TASKS_REGION}.run.app,NOTIFY_QUEUE=notifications"
-fi
-ANALYZE_ENV=""
-if gcloud run services describe kopichat-analyzer --region "$TASKS_REGION" >/dev/null 2>&1; then
-  ANALYZE_ENV=",ANALYZER_BASE_URL=https://kopichat-analyzer-${PROJECT_NUMBER}.${TASKS_REGION}.run.app,ANALYSIS_QUEUE=call-analysis"
-fi
-# FORCE_LIVE_DROP (the gateway's forced Live-socket drop test hook) is refused by Gate A: a deploy that serves signed
-# streams carries no test hook (plan 3.7 A1). --set-env-vars replaces the whole environment, so
-# nothing set by hand survives this script either.
-# Both services read the breaker and have to agree on its cooldown: telephony honours it before
-# dialing, the gateway tests against it. Passed through only when set, so the shared default lives
-# in one place (loadVoiceBreakerConfig) instead of being copied into two shell scripts that can drift.
-BREAKER_ENV=""
-[[ -n "${GATEWAY_COOLDOWN_SEC:-}" ]] && BREAKER_ENV=",GATEWAY_COOLDOWN_SEC=${GATEWAY_COOLDOWN_SEC}"
-[[ -n "${GATEWAY_TRANSIENT_FAILURES:-}" ]] && BREAKER_ENV="${BREAKER_ENV},GATEWAY_TRANSIENT_FAILURES=${GATEWAY_TRANSIENT_FAILURES}"
-# Opt-in turn detection and the issue #15 no-response schedule. Colon separators do not
-# collide with gcloud's comma-separated environment list. Unset VAD fields retain model defaults.
-TURN_ENV=""
-for name in LIVE_SILENCE_MS LIVE_END_OF_SPEECH_SENSITIVITY SILENCE_PROMPT_INTERVALS_SEC SILENCE_PROMPT_SEC SILENCE_PROMPTS; do
-  value="${!name:-}"
-  if [[ -n "$value" ]]; then TURN_ENV+=",${name}=${value}"; fi
-done
 # Twilio cannot send Google credentials, so ingress is public; each stream must present the
 # per-call token stored in Firestore. CPU stays allocated because audio flows over an open
 # WebSocket between requests; the timeout bounds a single call.
-# The Gemini region and model are set explicitly rather than left to the code's defaults, so that
-# which model is being called in which region is answerable from `gcloud run services describe`.
-# They are not the same for every service: the analyzer calls flash on "global".
 gcloud run deploy "$SERVICE" --image "$IMAGE" --region "$REGION" --service-account "$RUNTIME_SA" \
   --allow-unauthenticated --min-instances 1 --max-instances 10 --cpu 1 --memory 1Gi \
   --concurrency 20 --timeout 3600 --no-cpu-throttling --cpu-boost \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GEMINI_LOCATION=${GEMINI_LOCATION:-$REGION},GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-live},RECORDINGS_BUCKET=${RECORDINGS_BUCKET},TELEPHONY_BASE_URL=${TELEPHONY_URL},TASKS_LOCATION=${TASKS_REGION},EMERGENCY_QUEUE=${QUEUE},TASKS_INVOKER_SA=${INVOKER_SA},APP_BASE_URL=${APP_BASE_URL}${NOTIFY_ENV}${ANALYZE_ENV}${BREAKER_ENV}${TURN_ENV},STREAM_SIGNATURE_MODE=${STREAM_SIGNATURE_MODE},PUBLIC_STREAM_URL=${STREAM_URL},STREAM_SIGNATURE_FORMS=${STREAM_SIGNATURE_FORMS}" \
-  --set-secrets "${TOKEN_SECRETS}"
+  --set-env-vars "$GATEWAY_ENV" \
+  --set-secrets "$GATEWAY_SECRETS"
 
 echo "==> Health check"
-curl -fsS "${GATEWAY_URL}/health" && echo
+# A failed check is fatal and stops here: `cmd && echo` would not (set -e ignores a failure in an && list), and the next
+# step is the one that attaches the call path.
+curl -fsS "${GATEWAY_URL}/health" || {
+  echo "The gateway health check failed. Telephony was NOT pointed at it and Cloud Scheduler was not touched." >&2
+  exit 1
+}
+echo
+
+echo "==> Dispatch stays paused"
+pause_dispatch "$PROJECT_ID" "$TASKS_REGION" || {
+  echo "Cloud Scheduler dispatch could not be confirmed paused. Telephony was NOT pointed at the gateway." >&2
+  exit 1
+}
+
+echo "==> Gate B, gateway side (before telephony is attached)"
+gateway_readback "$PROJECT_ID" "$REGION" || {
+  echo "Gate B (gateway side) did not pass. Telephony was NOT pointed at the gateway; dispatch remains paused." >&2
+  exit 1
+}
 
 echo "==> Pointing telephony at the gateway"
-gcloud run services update "$TELEPHONY" --region "$TASKS_REGION" \
-  --update-env-vars "VOICE_STREAM_URL=${STREAM_URL}" >/dev/null
+gcloud run services update "$TELEPHONY" --project "$PROJECT_ID" --region "$TASKS_REGION" \
+  --update-env-vars "$ATTACH_ENV" >/dev/null
+
+echo "==> Gate B, gateway and telephony"
+REGION="$TASKS_REGION" GATEWAY_REGION="$REGION" infra/gate-b-readback.sh || {
+  echo "Gate B did not pass after telephony was pointed at the gateway. Cloud Scheduler dispatch remains paused: do not enable it." >&2
+  exit 1
+}
+
 echo "Deployed: ${GATEWAY_URL}"
+echo "Gate B passed on both services. Cloud Scheduler dispatch is PAUSED and this script leaves it paused."
+echo "Next: Gate C, an owner-approved confirmation call on this exact configuration (staff Call now to a registered test phone, accepted:<label>)."
+echo "Only after Gate C passes and the owner approves, enable scheduled calls with infra/enable-dispatch.sh (see its header)."
