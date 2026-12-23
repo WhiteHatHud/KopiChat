@@ -17,9 +17,10 @@
 # is run only with that approval. On a non-2xx answer the task's schedule time is reset and a PAUSED queue will not
 # dispatch it again: the confirmation call is NOT retried automatically while paused. Re-run only with the owner's approval.
 #
-# After you have SEEN `accepted:<label>` for the call (and the owner approves enabling scheduled calls), the value this
-# script prints is what infra/enable-dispatch.sh takes as GATE_C_CONFIRMED: it binds that statement to the project and the
-# gateway and telephony revisions that served the call. Printing it does not say the call passed.
+# This script does NOT confirm Gate C and prints no GATE_C_CONFIRMED value. It prints the revisions that served the run.
+# Gate C is confirmed by the operator only after SEEING `accepted:<label>` for this call in the gateway logs, on those
+# revisions, and only with the owner's approval to enable scheduled calls. The operator then composes
+# GATE_C_CONFIRMED=<PROJECT_ID>:<gateway revision>:<telephony revision> for infra/enable-dispatch.sh from that observation.
 set -euo pipefail
 
 : "${PROJECT_ID:?Set PROJECT_ID to your Google Cloud project ID}"
@@ -54,7 +55,7 @@ tmp="$(mktemp -d)"
 chmod 700 "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 read_services "$PROJECT_ID" "$GATEWAY_REGION" "$REGION" "$tmp" || { echo "Cannot read the services. Nothing was run." >&2; exit 1; }
-node infra/stream-config.mjs gate-b "$tmp/gateway.json" "$tmp/telephony.json" || { echo "Gate B did not pass. Nothing was run." >&2; exit 1; }
+gate_b_check "$PROJECT_ID" "$REGION" "$tmp" || { echo "Gate B did not pass. Nothing was run." >&2; exit 1; }
 REVISIONS="$(node infra/stream-config.mjs serving-revisions "$tmp/gateway.json" "$tmp/telephony.json")" || { echo "Nothing was run." >&2; exit 1; }
 
 echo "==> Task (read-only list)"
@@ -78,5 +79,7 @@ if [[ "$queue" != PAUSED ]]; then
 fi
 
 echo "Ran task ${GATE_C_TASK}. ${CALL_QUEUE_NAME} is still PAUSED and was not resumed; the call is not retried automatically while paused."
-echo "Watch for accepted:<label>. If the owner approves enabling scheduled calls after that, record:"
-echo "GATE_C_CONFIRMED=${PROJECT_ID}:${REVISIONS}"
+echo "Revisions that served this run (gateway:telephony): ${REVISIONS}"
+echo "Gate C is NOT confirmed by this script. Confirm it only after you have seen accepted:<label> for this call in the"
+echo "gateway logs on those revisions, and only with the owner's approval to enable scheduled calls. Then compose"
+echo "GATE_C_CONFIRMED as <PROJECT_ID>:<gateway revision>:<telephony revision> for infra/enable-dispatch.sh."

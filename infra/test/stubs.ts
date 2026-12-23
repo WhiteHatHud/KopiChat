@@ -38,8 +38,8 @@ case "$args" in
   *" projects describe "*) [[ -n "\${STUB_FAIL_PROJECT:-}" ]] && exit 1; printf '%s' "\${STUB_PROJECT_NUMBER:-123456789012}"; exit 0 ;;
   *" secrets versions describe "*) [[ -n "\${STUB_FAIL_SECRET:-}" ]] && exit 1; exit 0 ;;
   *" scheduler jobs describe "*|*" scheduler jobs list "*) [[ -n "\${STUB_SCHEDULER_UNREADABLE:-}" ]] && exit 1 ;;&
-  *" scheduler jobs list "*) [[ -z "\${STUB_NO_JOB:-}" ]] && printf 'projects/p/locations/l/jobs/kopichat-dispatch\\n'; exit 0 ;;
-  *" scheduler jobs describe "*"value(state)"*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; [[ -n "\${STUB_JOB_STATE_EMPTY:-}" ]] && exit 0; printf '%s' "\${STUB_JOB_STATE:-PAUSED}"; exit 0 ;;
+  *" scheduler jobs list "*) [[ -z "\${STUB_NO_JOB:-}" || -e "$STUB_LOG.dispatching" ]] && printf 'projects/p/locations/l/jobs/kopichat-dispatch\\n'; exit 0 ;;
+  *" scheduler jobs describe "*"value(state)"*) [[ -n "\${STUB_NO_JOB:-}" && ! -e "$STUB_LOG.dispatching" ]] && exit 1; [[ -n "\${STUB_JOB_STATE_EMPTY:-}" ]] && exit 0; printf '%s' "\${STUB_JOB_STATE:-PAUSED}"; exit 0 ;;
   *" tasks queues pause "*) [[ -n "\${STUB_QUEUE_STUCK:-}" ]] || : > "$STUB_LOG.paused.$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"; exit 0 ;;
   *" tasks queues describe "*"value(state)"*)
     q="$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"
@@ -47,9 +47,13 @@ case "$args" in
   *" tasks list "*) printf '%s' "\${STUB_TASKS:-}"; exit 0 ;;
   *" tasks run "*) [[ -n "\${STUB_RUN_FAIL:-}" ]] && exit 1; [[ -n "\${STUB_RUN_RESUMES:-}" ]] && : > "$STUB_LOG.resumed"; exit 0 ;;
   *" scheduler jobs describe "*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; exit 0 ;;
+  *" scheduler jobs resume "*|*" scheduler jobs create "*) : > "$STUB_LOG.dispatching"; exit 0 ;;
   *" run services describe "*"--format=json"*)
     if [[ -n "\${STUB_JSON_DIR:-}" ]]; then
-      svc="$(printf '%s\\n' "$@" | sed -n '/^kopichat-/p' | head -1)"; cat "$STUB_JSON_DIR/$svc.json"; exit 0
+      d="$STUB_JSON_DIR"
+      # A rollout that lands while dispatch is being enabled: after a resume or create, read these documents instead.
+      if [[ -e "$STUB_LOG.dispatching" && -n "\${STUB_JSON_DIR_AFTER_DISPATCH:-}" ]]; then d="$STUB_JSON_DIR_AFTER_DISPATCH"; fi
+      svc="$(printf '%s\\n' "$@" | sed -n '/^kopichat-/p' | head -1)"; cat "$d/$svc.json"; exit 0
     fi ;;&
   *" tasks queues describe "*"--format=json"*)
     if [[ -n "\${STUB_JSON_DIR:-}" ]]; then cat "$STUB_JSON_DIR/queue.json"; exit 0; fi ;;&

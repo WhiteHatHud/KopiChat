@@ -1,6 +1,7 @@
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { formatAccountReport, parseCredentials, readCredentialFile, runAccountCheck } from '../twilioAccountCheck.mjs';
@@ -156,5 +157,40 @@ describe('A4 credentials: a mode-600 file or stdin, never argv', () => {
     });
     expect(r.status).not.toBe(0);
     expect(r.stdout + r.stderr).not.toContain(TOKEN);
+  });
+});
+
+describe('A4 CLI exit status (fetch replaced by a preload; nothing leaves the process)', () => {
+  const CLI = resolve(import.meta.dirname, '../check-twilio-account.mjs');
+  const input = `TWILIO_ACCOUNT_SID=${SID}\nTWILIO_AUTH_TOKEN=${TOKEN}\nTWILIO_API_KEY_SID=${KEY}\n`;
+  /** Runs the CLI with globalThis.fetch replaced: `status` for every read, the body echoing the sid in the URL. */
+  function runCli(status: number) {
+    const dir = mkdtempSync(join(tmpdir(), 'kopichat-a4-cli-'));
+    const preload = join(dir, 'fetch.mjs');
+    writeFileSync(
+      preload,
+      `globalThis.fetch = async (url) => {
+        const sid = String(url).match(/\\/((?:AC|SK)[0-9a-f]{32})\\.json/g)?.pop()?.slice(1, -5);
+        return { status: ${status}, ok: ${status} === 200, json: async () => ({ sid }) };
+      };\n`,
+    );
+    return spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, CLI, '--stdin'], {
+      encoding: 'utf8',
+      input,
+      env: { PATH: '/usr/bin:/bin' },
+    });
+  }
+
+  it('exits 0 and prints the report when both checks match', () => {
+    const r = runCli(200);
+    expect(r.stdout).toBe('A4a status=200 match=true\nA4b status=200 match=true\nA4 pass\n');
+    expect(r.status).toBe(0);
+  });
+
+  it('a negative report is a result, not a failure to run: exit 1, report printed, no "A4 not run"', () => {
+    const r = runCli(401);
+    expect(r.stdout).toBe('A4a status=401 match=false\nA4b status=401 match=false\nA4 fail\n');
+    expect(r.stderr).not.toMatch(/A4 not run/);
+    expect(r.status).toBe(1);
   });
 });

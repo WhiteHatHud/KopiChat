@@ -53,13 +53,15 @@ try {
 } catch (e) {
   fail(e instanceof Error ? e.message : 'unreadable credentials');
 }
+let report;
 try {
-  const report = await runAccountCheck({ fetch, ...creds, keysVia });
-  process.stdout.write(formatAccountReport(report));
-  if (!report.ok) throw new Stop(1);
+  report = await runAccountCheck({ fetch, ...creds, keysVia });
 } catch (e) {
   fail(e instanceof Error ? e.message : 'check failed');
 }
+process.stdout.write(formatAccountReport(report));
+// A negative report is a result (exit 1), not a failure to run (exit 2).
+if (!report.ok) throw new Stop(1);
 }
 
 try {

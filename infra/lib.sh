@@ -112,3 +112,15 @@ read_services() {
   gcloud run services describe kopichat-voice-gateway --project "$project" --region "$gateway_region" --format=json >"$dir/gateway.json" || return 1
   gcloud run services describe kopichat-telephony --project "$project" --region "$region" --format=json >"$dir/telephony.json" || return 1
 }
+
+# Gate B over <dir>/gateway.json and <dir>/telephony.json (from read_services). Under GATE_B_DRILL=1 it also reads the
+# call queue's retry config (read-only, into <dir>/queue.json) for B4, as infra/gate-b-readback.sh does.
+gate_b_check() {
+  local project=$1 region=$2 dir=$3
+  local queue_arg=()
+  if [[ "${GATE_B_DRILL:-}" == 1 ]]; then
+    gcloud tasks queues describe "$CALL_QUEUE_NAME" --project "$project" --location "$region" --format=json >"$dir/queue.json" || return 1
+    queue_arg=("$dir/queue.json")
+  fi
+  node infra/stream-config.mjs gate-b "$dir/gateway.json" "$dir/telephony.json" "${queue_arg[@]}"
+}

@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readGatewayConfig } from '../../services/voice-gateway/src/config.js';
 import { REPO, envObject, flagValue, isMutating, makeSandbox, type Call } from './stubs.js';
+import { writeDescribeDir } from './fixtures.js';
 const resolveScript = (p: string) => resolve(REPO, p);
 
 
@@ -627,6 +628,50 @@ describe('infra/enable-dispatch.sh: the separate, confirmed step', () => {
     expect(flagValue(create.argv, '--schedule')).toBe('* * * * *');
   });
 
+  it.each([['resume', {}], ['create', { STUB_NO_JOB: '1' }]])(
+    'pauses the job again and fails when the serving revisions change after the %s (a concurrent rollout)',
+    (_n, over) => {
+      const sb = makeSandbox();
+      const after = writeDescribeDir(join(sb.dir, 'after'), { gatewayRevision: 'r2' });
+      const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM, ...over, STUB_JSON_DIR_AFTER_DISPATCH: after });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(/revisions changed/i);
+      expect(r.stdout).not.toMatch(/is enabled/);
+      const calls = sb.gcloudCalls();
+      const enable = calls.findIndex((c) => c.argv[0] === 'scheduler' && (c.argv[2] === 'resume' || c.argv[2] === 'create'));
+      const pause = calls.findIndex(isScheduler('pause'));
+      expect(enable).toBeGreaterThanOrEqual(0);
+      expect(pause).toBeGreaterThan(enable);
+      // Read back after the enable, before the pause.
+      expect(calls.slice(enable + 1, pause).some(isGatewayReadBack)).toBe(true);
+      expect(calls.slice(enable + 1, pause).some(isTelephonyReadBack)).toBe(true);
+    },
+  );
+
+  it('re-reads both services after enabling dispatch, and leaves it enabled when nothing moved', () => {
+    const sb = makeSandbox();
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM });
+    expect(r.status).toBe(0);
+    const calls = sb.gcloudCalls();
+    const resume = idx(calls, isScheduler('resume'));
+    expect(calls.slice(resume + 1).some(isGatewayReadBack)).toBe(true);
+    expect(calls.slice(resume + 1).some(isTelephonyReadBack)).toBe(true);
+    expect(calls.filter(isScheduler('pause'))).toEqual([]);
+  });
+
+  it('under GATE_B_DRILL=1 reads the call queue retry config into Gate B (B4): passes at 1 and 0s, refuses at 10 attempts', () => {
+    const ok = makeSandbox();
+    ok.describe({}, { queue: { retryConfig: { maxAttempts: 1, maxRetryDuration: '0s' } } });
+    const good = ok.run(ENABLE, { ...EBASE, ...CONFIRM, GATE_B_DRILL: '1' });
+    expect(good.stderr).not.toMatch(/no_queue_read_back/);
+    expect(good.status).toBe(0);
+    const bad = makeSandbox();
+    bad.describe({}, { queue: { retryConfig: { maxAttempts: 10, maxRetryDuration: '0s' } } });
+    const r = bad.run(ENABLE, { ...EBASE, ...CONFIRM, GATE_B_DRILL: '1' });
+    expect(r.status).not.toBe(0);
+    expect(changes(bad.gcloudCalls())).toEqual([]);
+  });
+
   it('does nothing when Gate B does not pass', () => {
     const sb = makeSandbox();
     sb.describe({ voiceUrl: null });
@@ -813,12 +858,28 @@ describe('infra/run-gate-c-call.sh: the one confirmation call, the queue stays P
     expect(sb.gcloudCalls().filter((c) => c.argv.includes('resume'))).toEqual([]);
   });
 
-  it('prints the revision-bound value to record after the call, and no automatic retry while paused', () => {
+  it('does not hand out a ready attestation: Gate C is confirmed by the operator after observing accepted:<label>', () => {
     const sb = makeSandbox();
     const r = sb.run(GC, GBASE);
-    expect(r.stdout).toContain('GATE_C_CONFIRMED=demo-project:r1:r1');
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toMatch(/GATE_C_CONFIRMED=\S/);
+    expect(r.stdout).toMatch(/NOT confirmed/);
     expect(r.stdout).toMatch(/accepted:<label>/);
+    expect(r.stdout).toContain('r1:r1'); // the revisions that served the run, to compare with what was observed
     expect(r.stdout).toMatch(/not retried|no automatic retry/i);
+  });
+
+  it('under GATE_B_DRILL=1 reads the call queue retry config into Gate B (B4): passes at 1 and 0s, refuses at 10 attempts', () => {
+    const ok = makeSandbox();
+    ok.describe({}, { queue: { retryConfig: { maxAttempts: 1, maxRetryDuration: '0s' } } });
+    const good = ok.run(GC, { ...GBASE, GATE_B_DRILL: '1' });
+    expect(good.stderr).not.toMatch(/no_queue_read_back/);
+    expect(good.status).toBe(0);
+    const bad = makeSandbox();
+    bad.describe({}, { queue: { retryConfig: { maxAttempts: 10, maxRetryDuration: '0s' } } });
+    const r = bad.run(GC, { ...GBASE, GATE_B_DRILL: '1' });
+    expect(r.status).not.toBe(0);
+    expect(runs(bad.gcloudCalls())).toEqual([]);
   });
 });
 

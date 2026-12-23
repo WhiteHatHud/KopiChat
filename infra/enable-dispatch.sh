@@ -9,8 +9,8 @@
 #   2. The owner's explicit approval to enable scheduled calls (a separate decision from the deploy and from the call).
 # The confirmation is bound to the target and the revisions it was observed on:
 #   GATE_C_CONFIRMED=<PROJECT_ID>:<gateway serving revision>:<telephony serving revision>
-# (run-gate-c-call.sh prints the value for the configuration it ran against; record it after you have seen
-# accepted:<label>). This script reads the revisions that serve now (read-only) and refuses on any mismatch, so a stale
+# (run-gate-c-call.sh prints the revisions that served the call, not this value: compose it yourself only after you have
+# seen accepted:<label> on those revisions). This script reads the revisions that serve now (read-only) and refuses on any mismatch, so a stale
 # export cannot carry across projects or revisions. Setting the variable states that both are true; it does not check that.
 #
 # It then re-reads Gate B (read-only, both services) and enables dispatch only if that still passes AND the call
@@ -20,6 +20,10 @@
 #   gcloud tasks queues resume outbound-calls --project <project> --location <telephony region>
 # The emergency queue is never paused or resumed by any script here.
 #
+# After the resume or create it reads both services again. If the serving revisions changed in between (a rollout
+# landed while this script ran) or Gate B no longer passes, it pauses the job again and fails. That narrows the window;
+# it does not close it. Run this with ONE operator and no deploy or traffic change in flight on either service.
+#
 #   PROJECT_ID=... STREAM_SIGNATURE_FORMS=wss+wss_slash TWILIO_AUTH_TOKEN_SECRET_VERSION=3 \
 #     [TWILIO_AUTH_TOKEN_NEXT_SECRET_VERSION=4] [REGION=asia-southeast1] [GATEWAY_REGION=us-central1] \
 #     GATE_C_CONFIRMED=<PROJECT_ID>:<gateway revision>:<telephony revision> ./infra/enable-dispatch.sh
@@ -28,7 +32,7 @@ set -euo pipefail
 : "${PROJECT_ID:?Set PROJECT_ID to your Google Cloud project ID}"
 refuse_unconfirmed() {
   echo "Refusing to enable Cloud Scheduler dispatch: Gate C (an owner-approved confirmation call on this exact configuration) and the owner approval to enable scheduled calls are required." >&2
-  echo "Once both are true, set GATE_C_CONFIRMED=${PROJECT_ID}:<gateway serving revision>:<telephony serving revision> (infra/run-gate-c-call.sh prints it). $1 Nothing was changed." >&2
+  echo "Once both are true, set GATE_C_CONFIRMED=${PROJECT_ID}:<gateway serving revision>:<telephony serving revision> (infra/run-gate-c-call.sh prints the revisions; compose it only after you have seen accepted:<label>). $1 Nothing was changed." >&2
   exit 1
 }
 # Shape and target first, with no gcloud call: three non-empty parts, the first being this project.
@@ -57,7 +61,7 @@ tmp="$(mktemp -d)"
 chmod 700 "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 read_services "$PROJECT_ID" "$GATEWAY_REGION" "$REGION" "$tmp" || { echo "Cannot read the services: dispatch was NOT enabled." >&2; exit 1; }
-node infra/stream-config.mjs gate-b "$tmp/gateway.json" "$tmp/telephony.json" || {
+gate_b_check "$PROJECT_ID" "$REGION" "$tmp" || {
   echo "Gate B did not pass: dispatch was NOT enabled." >&2
   exit 1
 }
@@ -81,5 +85,24 @@ if [[ -n "$state" ]]; then
 else
   gcloud scheduler jobs create http "$DISPATCH_JOB" --project "$PROJECT_ID" --location "$REGION" --schedule "* * * * *" --time-zone Etc/UTC \
     --uri "${URL}/tasks/dispatch" --http-method POST --oidc-service-account-email "$INVOKER_SA" --oidc-token-audience "$URL" --attempt-deadline 60s >/dev/null
+fi
+
+echo "==> Re-reading both services after enabling dispatch"
+# The job exists now (it was just resumed or created), so pause it directly and read the state back.
+undo() {
+  local after=""
+  if gcloud scheduler jobs pause "$DISPATCH_JOB" --project "$PROJECT_ID" --location "$REGION" >/dev/null \
+    && after="$(dispatch_state "$PROJECT_ID" "$REGION")" && [[ "$after" == PAUSED ]]; then
+    echo "$1 Dispatch was paused again; ${DISPATCH_JOB} reads PAUSED." >&2
+  else
+    echo "$1 Pausing ${DISPATCH_JOB} again FAILED: pause it now: gcloud scheduler jobs pause ${DISPATCH_JOB} --project ${PROJECT_ID} --location ${REGION}" >&2
+  fi
+  exit 1
+}
+read_services "$PROJECT_ID" "$GATEWAY_REGION" "$REGION" "$tmp" || undo "Cannot re-read the services after enabling dispatch."
+gate_b_check "$PROJECT_ID" "$REGION" "$tmp" || undo "Gate B no longer passes after enabling dispatch."
+NOW="$(node infra/stream-config.mjs serving-revisions "$tmp/gateway.json" "$tmp/telephony.json")" || undo "Cannot read the serving revisions after enabling dispatch."
+if [[ "$NOW" != "$REVISIONS" ]]; then
+  undo "The serving revisions changed while dispatch was being enabled (gateway:telephony ${REVISIONS} -> ${NOW}); Gate C says nothing about the new ones."
 fi
 echo "Cloud Scheduler job ${DISPATCH_JOB} is enabled."
