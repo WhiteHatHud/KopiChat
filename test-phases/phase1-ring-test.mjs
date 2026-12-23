@@ -43,6 +43,12 @@ const { TwilioVoiceClient, TelephonyError, renderCheckInTwiml } = await import(
   pathToFileURL(telephonyModulePath).href
 );
 
+// The dial itself goes through the destination guard (plan 8.2): TEST_DESTINATION_ALLOWLIST must list
+// TEST_CALL_TO or the call is refused before any request leaves this machine.
+const { DestinationGuardError } = await import('./lib/destinationGuard.mjs');
+const { dialPhase1Client, dialPhase1Minimal } = await import('./lib/dial.mjs');
+const { phase1ClientDialArgs, phase1MinimalDialArgs } = await import('./lib/dialArgs.mjs');
+
 const E164 = /^\+[1-9]\d{7,14}$/;
 
 function requireEnv(name) {
@@ -94,6 +100,8 @@ try {
     preferredName: process.env.TEST_PREFERRED_NAME?.trim() || 'Friend',
     sayVoice: process.env.SAY_VOICE?.trim() || 'Google.en-SG-Standard-A',
     apiBaseUrl: (process.env.TWILIO_API_BASE_URL?.trim() || 'https://api.twilio.com').replace(/\/+$/, ''),
+    // Raw text; the guard parses it at the dial and refuses when it is missing or malformed.
+    allowlist: process.env.TEST_DESTINATION_ALLOWLIST?.trim() || undefined,
   };
 } catch (err) {
   console.error(`Configuration error: ${err.message}`);
@@ -128,20 +136,17 @@ console.log('\nPlacing outbound call via Twilio...');
 if (minimal || demoUrl) {
   const mode = demoUrl ? 'demo-url (To, From, Url)' : 'minimal (To, From, Twiml — no Timeout/TimeLimit)';
   console.log(`Mode        : ${mode}`);
-  const body = new URLSearchParams({ To: config.to, From: config.from });
-  if (demoUrl) {
-    body.set('Url', 'https://demo.twilio.com/docs/voice.xml');
-  } else {
-    body.set('Twiml', twiml);
+  let res;
+  try {
+    res = await dialPhase1Minimal(phase1MinimalDialArgs({ fetch, config, demoUrl, twiml }));
+  } catch (err) {
+    if (err instanceof DestinationGuardError) {
+      console.error(`\nRefused, no request was sent: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
   }
-  const url = `${config.apiBaseUrl}/2010-04-01/Accounts/${config.accountSid}/Calls.json`;
-  const auth = Buffer.from(`${config.apiKeySid}:${config.apiKeySecret}`).toString('base64');
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { authorization: `Basic ${auth}`, 'content-type': 'application/x-www-form-urlencoded' },
-    body,
-  });
-  const json = await res.json().catch(() => ({}));
+  const json = res.json;
   if (res.ok && json.sid) {
     console.log('\nSUCCESS! Twilio accepted the call.');
     console.log(`Twilio Call SID: ${json.sid}`);
@@ -164,13 +169,7 @@ const client = new TwilioVoiceClient({
 });
 
 try {
-  const { providerCallId } = await client.placeCall({
-    to: config.to,
-    from: config.from,
-    twiml,
-    ringTimeoutSec: 30,
-    maxCallSec: 120,
-  });
+  const { providerCallId } = await dialPhase1Client(phase1ClientDialArgs({ client, config, twiml }));
   console.log(`\nSUCCESS! Twilio accepted the call.`);
   console.log(`Twilio Call SID: ${providerCallId}`);
   console.log('Your phone should ring shortly. Answer to hear KopiChat speak its test greeting.');
