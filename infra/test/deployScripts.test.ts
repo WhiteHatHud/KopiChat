@@ -408,7 +408,7 @@ describe('deploy-voice-gateway.sh: nothing reaches the call path before the gate
 
   it('stops before the deploy when the scheduler job cannot be confirmed paused', () => {
     const sb = makeSandbox();
-    const r = sb.run(GATEWAY, { ...BASE, STUB_JOB_STATE: 'ENABLED' });
+    const r = sb.run(GATEWAY, { ...BASE, STUB_JOB_STATE: 'ENABLED', STUB_PAUSE_STUCK: '1' });
     expect(r.status).not.toBe(0);
     const calls = sb.gcloudCalls();
     expect(deployCall(calls, 'kopichat-voice-gateway')).toBeUndefined();
@@ -503,7 +503,7 @@ describe('deploy-telephony.sh: dispatch is never left enabled', () => {
 
   it('fails when the job cannot be confirmed paused', () => {
     const sb = makeSandbox();
-    expect(sb.run(TELEPHONY, { ...TB, STUB_JOB_STATE: 'ENABLED' }).status).not.toBe(0);
+    expect(sb.run(TELEPHONY, { ...TB, STUB_JOB_STATE: 'ENABLED', STUB_PAUSE_STUCK: '1' }).status).not.toBe(0);
   });
 
   it('a failed health check is fatal', () => {
@@ -647,6 +647,26 @@ describe('infra/enable-dispatch.sh: the separate, confirmed step', () => {
       expect(calls.slice(enable + 1, pause).some(isTelephonyReadBack)).toBe(true);
     },
   );
+
+  it('the undo reads PAUSED back: after a rollout the job reads PAUSED and the script says so', () => {
+    const sb = makeSandbox();
+    const after = writeDescribeDir(join(sb.dir, 'after'), { gatewayRevision: 'r2' });
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM, STUB_JSON_DIR_AFTER_DISPATCH: after });
+    expect(r.status).not.toBe(0);
+    expect(readFileSync(`${join(sb.dir, 'gcloud.log')}.job`, 'utf8')).toBe('PAUSED');
+    expect(r.stderr).toMatch(/paused again; kopichat-dispatch reads PAUSED/);
+  });
+
+  it('when the pause does not take (the job still reads ENABLED), it fails loudly with the manual pause command', () => {
+    const sb = makeSandbox();
+    const after = writeDescribeDir(join(sb.dir, 'after'), { gatewayRevision: 'r2' });
+    const r = sb.run(ENABLE, { ...EBASE, ...CONFIRM, STUB_JSON_DIR_AFTER_DISPATCH: after, STUB_PAUSE_STUCK: '1' });
+    expect(r.status).not.toBe(0);
+    expect(readFileSync(`${join(sb.dir, 'gcloud.log')}.job`, 'utf8')).toBe('ENABLED');
+    expect(r.stderr).toMatch(/Pausing kopichat-dispatch again FAILED/);
+    expect(r.stderr).toMatch(/gcloud scheduler jobs pause kopichat-dispatch --project demo-project --location asia-southeast1/);
+    expect(r.stderr).not.toMatch(/reads PAUSED/);
+  });
 
   it('re-reads both services after enabling dispatch, and leaves it enabled when nothing moved', () => {
     const sb = makeSandbox();

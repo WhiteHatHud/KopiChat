@@ -17,9 +17,11 @@
 # is run only with that approval. On a non-2xx answer the task's schedule time is reset and a PAUSED queue will not
 # dispatch it again: the confirmation call is NOT retried automatically while paused. Re-run only with the owner's approval.
 #
-# This script does NOT confirm Gate C and prints no GATE_C_CONFIRMED value. It prints the revisions that served the run.
-# Gate C is confirmed by the operator only after SEEING `accepted:<label>` for this call in the gateway logs, on those
-# revisions, and only with the owner's approval to enable scheduled calls. The operator then composes
+# This script does NOT confirm Gate C and prints no GATE_C_CONFIRMED value. It prints the serving revisions it read
+# BEFORE `tasks run`: a rollout could land in between, so that is a snapshot, not proof of what served the call.
+# Gate C is confirmed by the operator only after SEEING `accepted:<label>` for this call in the gateway logs and
+# checking, in the logs of that same call, that the revisions match the snapshot, and only with the owner's approval
+# to enable scheduled calls. The operator then composes
 # GATE_C_CONFIRMED=<PROJECT_ID>:<gateway revision>:<telephony revision> for infra/enable-dispatch.sh from that observation.
 set -euo pipefail
 
@@ -79,7 +81,8 @@ if [[ "$queue" != PAUSED ]]; then
 fi
 
 echo "Ran task ${GATE_C_TASK}. ${CALL_QUEUE_NAME} is still PAUSED and was not resumed; the call is not retried automatically while paused."
-echo "Revisions that served this run (gateway:telephony): ${REVISIONS}"
-echo "Gate C is NOT confirmed by this script. Confirm it only after you have seen accepted:<label> for this call in the"
-echo "gateway logs on those revisions, and only with the owner's approval to enable scheduled calls. Then compose"
+echo "Serving revisions read BEFORE the run (gateway:telephony): ${REVISIONS}. This is a snapshot, not proof of what served the call."
+echo "Gate C is NOT confirmed by this script. Confirm it only after you have seen accepted:<label> for THIS call in the"
+echo "gateway logs, and checked in the logs of that same call that the gateway and telephony revisions match the snapshot."
+echo "Only then, and only with the owner's approval to enable scheduled calls, compose"
 echo "GATE_C_CONFIRMED as <PROJECT_ID>:<gateway revision>:<telephony revision> for infra/enable-dispatch.sh."

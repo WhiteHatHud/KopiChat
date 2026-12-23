@@ -39,7 +39,7 @@ case "$args" in
   *" secrets versions describe "*) [[ -n "\${STUB_FAIL_SECRET:-}" ]] && exit 1; exit 0 ;;
   *" scheduler jobs describe "*|*" scheduler jobs list "*) [[ -n "\${STUB_SCHEDULER_UNREADABLE:-}" ]] && exit 1 ;;&
   *" scheduler jobs list "*) [[ -z "\${STUB_NO_JOB:-}" || -e "$STUB_LOG.dispatching" ]] && printf 'projects/p/locations/l/jobs/kopichat-dispatch\\n'; exit 0 ;;
-  *" scheduler jobs describe "*"value(state)"*) [[ -n "\${STUB_NO_JOB:-}" && ! -e "$STUB_LOG.dispatching" ]] && exit 1; [[ -n "\${STUB_JOB_STATE_EMPTY:-}" ]] && exit 0; printf '%s' "\${STUB_JOB_STATE:-PAUSED}"; exit 0 ;;
+  *" scheduler jobs describe "*"value(state)"*) [[ -n "\${STUB_NO_JOB:-}" && ! -e "$STUB_LOG.dispatching" ]] && exit 1; [[ -n "\${STUB_JOB_STATE_EMPTY:-}" ]] && exit 0; if [[ -e "$STUB_LOG.job" ]]; then cat "$STUB_LOG.job"; else printf '%s' "\${STUB_JOB_STATE:-PAUSED}"; fi; exit 0 ;;
   *" tasks queues pause "*) [[ -n "\${STUB_QUEUE_STUCK:-}" ]] || : > "$STUB_LOG.paused.$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"; exit 0 ;;
   *" tasks queues describe "*"value(state)"*)
     q="$(printf '%s\\n' "$@" | sed -n '/-calls$/p' | head -1)"
@@ -47,7 +47,10 @@ case "$args" in
   *" tasks list "*) printf '%s' "\${STUB_TASKS:-}"; exit 0 ;;
   *" tasks run "*) [[ -n "\${STUB_RUN_FAIL:-}" ]] && exit 1; [[ -n "\${STUB_RUN_RESUMES:-}" ]] && : > "$STUB_LOG.resumed"; exit 0 ;;
   *" scheduler jobs describe "*) [[ -n "\${STUB_NO_JOB:-}" ]] && exit 1; exit 0 ;;
-  *" scheduler jobs resume "*|*" scheduler jobs create "*) : > "$STUB_LOG.dispatching"; exit 0 ;;
+  # The job's state after a change: resume and create enable it, pause pauses it unless STUB_PAUSE_STUCK (the call
+  # succeeds but the job stays as it was). Before any change, STUB_JOB_STATE (default PAUSED) is what it reads.
+  *" scheduler jobs resume "*|*" scheduler jobs create "*) : > "$STUB_LOG.dispatching"; printf 'ENABLED' > "$STUB_LOG.job"; exit 0 ;;
+  *" scheduler jobs pause "*) [[ -z "\${STUB_PAUSE_STUCK:-}" ]] && printf 'PAUSED' > "$STUB_LOG.job"; exit 0 ;;
   *" run services describe "*"--format=json"*)
     if [[ -n "\${STUB_JSON_DIR:-}" ]]; then
       d="$STUB_JSON_DIR"
